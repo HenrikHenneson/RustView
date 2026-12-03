@@ -42,6 +42,144 @@ fn closures_deepen_but_do_not_count() {
     assert_eq!(nesting(&body), 2);
 }
 
+/// The rules as the README states them, one case per rule.
+#[test]
+fn complexity_rules_of_the_readme() {
+    let cases = [
+        // `let … else` is 1 at any level (for: 1); what is inside its
+        // block is one level deeper (if: 1 + 2).
+        (
+            "fn f(v: Vec<Option<u32>>) { for x in v { let Some(y) = x else { continue; }; } }",
+            1 + 1,
+        ),
+        (
+            "fn f(v: Vec<Option<u32>>) {
+                for x in v { let Some(y) = x else { if a() { b(); } continue; }; }
+            }",
+            1 + 1 + 3,
+        ),
+        // Every further `else if` / `else` is 1.
+        ("fn f() { if a() { } else if b() { } else { } }", 3),
+        (
+            "fn f() { while let Some(x) = it() { if let Some(y) = x { } } }",
+            1 + 2,
+        ),
+        // A labelled `break` / `continue` is 1, an unlabelled one nothing.
+        ("fn f() { 'a: loop { loop { break; } } }", 1 + 2),
+        ("fn f() { 'a: loop { loop { break 'a; } } }", 1 + 2 + 1),
+        ("fn f() { 'a: loop { loop { continue 'a; } } }", 1 + 2 + 1),
+        (
+            "fn f() { 'a: loop { match x() { 1 => break 'a, _ => {} } } }",
+            1 + 2 + 1,
+        ),
+        // A `match` is 1 plus its level whatever the number of arms; guards,
+        // `?`, `&&` / `||` and `matches!` are nothing.
+        (
+            "fn f(a: u32) -> u32 { match a { 1 => 1, 2 => 2, 3 => 3, 4 => 4, _ => 0 } }",
+            1,
+        ),
+        (
+            "fn f(a: u32) { match a { x if x > 1 && x < 4 => {}, _ => {} } }",
+            1,
+        ),
+        (
+            "fn f(a: Option<u32>) -> Option<u32> {
+                let b = a?;
+                let c = b > 1 && b < 5 || b == 9;
+                let d = matches!(a, Some(1) | Some(2));
+                Some(b)
+            }",
+            0,
+        ),
+        // Blocks are nothing and do not deepen the level.
+        ("fn f() { { if a() { } } unsafe { if a() { } } }", 1 + 1),
+        // `async` blocks deepen it like closures.
+        ("fn f() { let t = async { if x() { y(); } }; }", 2),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(complexity(&body_of(src)), expected, "{src}");
+    }
+}
+
+#[test]
+fn only_closures_with_a_block_or_a_branch_as_body_deepen() {
+    let cases = [
+        (
+            "fn f(v: Vec<u32>) { let w: Vec<u32> = v.iter().map(|x| x + 1).collect(); }",
+            0,
+        ),
+        ("fn f() { run(|| if x() { y() }); }", 2),
+        // The outer closure is an expression (a call), the inner one a block.
+        (
+            "fn f(ui: &mut Ui) { ui.horizontal(|ui| ui.vertical(|ui| { if x() { y(); } })); }",
+            2,
+        ),
+        (
+            "fn f(ui: &mut Ui) {
+                ui.horizontal(|ui| { ui.vertical(|ui| { if x() { y(); } }); });
+            }",
+            3,
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(complexity(&body_of(src)), expected, "{src}");
+    }
+}
+
+#[test]
+fn branches_in_macros_count_only_for_known_macros() {
+    let cases = [
+        (
+            "fn f(a: bool) { println!(\"{}\", if a { 1 } else { 2 }); }",
+            2,
+        ),
+        ("fn f(a: bool) { let v = vec![if a { 1 } else { 2 }]; }", 2),
+        (
+            "fn f(a: bool) { log::info!(\"{}\", match a { true => 1, false => 2 }); }",
+            1,
+        ),
+        ("fn f(a: bool) { my_macro!(if a { 1 } else { 2 }); }", 0),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(complexity(&body_of(src)), expected, "{src}");
+    }
+}
+
+#[test]
+fn function_length_is_from_brace_to_brace() {
+    let p = rv_syn::load_str(
+        "/// Not counted.
+fn outer(
+    a: u32,
+) -> u32 {
+    // comment
+
+    fn inner() {
+        if x() {
+            y();
+        }
+    }
+    a
+}
+",
+    );
+    let maintainability = Maintainability::new(&p, &CallGraph::new(&p));
+    let measures = |name: &str| {
+        let found = maintainability
+            .functions
+            .iter()
+            .find(|f| p.function(f.f).name == name);
+        *found.expect("function")
+    };
+    // From the line of `{` to the line of `}`, blank lines, comments and
+    // the nested function included; the signature above is not.
+    assert_eq!(measures("outer").value(Measure::Lines), 10);
+    assert_eq!(measures("inner").value(Measure::Lines), 5);
+    // The nested function is measured on its own.
+    assert_eq!(measures("outer").value(Measure::Complexity), 0);
+    assert_eq!(measures("inner").value(Measure::Complexity), 1);
+}
+
 #[test]
 fn limit_levels() {
     let limit = Limit { target: 4, max: 6 };

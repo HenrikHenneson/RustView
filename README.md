@@ -205,12 +205,50 @@ does not — worst first, each with `file:line`. The same text is the
 | file length (lines) | 500 | 1000 |
 | modules that call each other in a cycle | 0 | 0 |
 
-*Complexity* counts every loop, `if`, `match` and `let … else` as 1 plus its
-nesting level, and every further `else if` / `else` as 1 (in the spirit of
-"cognitive complexity"): a flat sequence of statements is 0 however long it
-is, the same branches cost more the deeper they are nested. For module
-cycles the report names the link with the fewest call sites — usually the
-cheapest one to remove.
+*Complexity* is counted in the spirit of "cognitive complexity": a flat
+sequence of statements is 0 however long it is, the same branches cost more
+the deeper they are nested. The numbers can be reproduced by hand:
+
+| construct | cost | what is inside it |
+|---|---|---|
+| `loop`, `while`, `for`, `match` | 1 + nesting level | one level deeper |
+| `if`, `if let` | 1 + nesting level, and 1 for every further `else if` / `else` | one level deeper |
+| `let … else` | 1 at any level | one level deeper |
+| closure, `async` block | 0 | one level deeper |
+| labelled `break 'a` / `continue 'a` | 1 | |
+| plain, labelled, `unsafe`, `const` and `try` blocks | 0 | same level |
+
+- A `match` costs 1 plus its level whatever the number of arms, so a lookup
+  table written as a `match` is cheap and need not be "simplified". Match
+  guards, `?`, `&&` / `||` and `matches!` cost nothing.
+- Closures are the rule with the largest effect on GUI code: in
+  `ui.horizontal(|ui| { ui.vertical(|ui| { if … }); })` the `if` costs 3. A
+  closure is only a level if its body is a block or itself a branch or
+  loop (`|| { … }`, `|| if …`, `|| match …`); an expression closure such as
+  `|x| x + 1` or `|ui| ui.vertical(…)` is not seen.
+- Macros are not expanded. Branches and loops in the arguments of `format!`,
+  `print!`/`println!`/`eprint!`/`eprintln!`, `write!`/`writeln!`,
+  `format_args!`, `panic!`, `assert!`/`debug_assert!` and their `_eq`/`_ne`
+  forms, `vec!`, `dbg!`, `unreachable!`, `todo!`, `unimplemented!`, the log
+  macros (`trace!` … `error!`, `log!`) and `t!` are counted:
+  `println!("{}", if a { 1 } else { 2 })` is 2. In any other macro they are
+  not seen.
+- The *nesting depth* counts every structure of the table, blocks included;
+  the nesting level of the complexity only what the table says.
+
+*Function length* is the lines from the line of the body's `{` to the line of
+its `}`, blank lines and comments included, the signature above not. A `fn`
+nested in another one is measured on its own (its branches are not part of
+the outer function's complexity), and its lines also count as lines of the
+outer function.
+
+All lengths are lines as they are written, so they depend on formatting:
+code with long lines gets shorter functions and files than the same code
+after `cargo fmt` at the default width. Compare scores only between code
+that is formatted alike.
+
+For module cycles the report names the link with the fewest call sites —
+usually the cheapest one to remove.
 
 The score (0–100, grades A–E) is the share of code within the targets: code
 between target and limit counts half, code over a limit not at all; code is

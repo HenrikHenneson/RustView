@@ -389,10 +389,16 @@ pub fn nesting(body: &Body) -> u32 {
 }
 
 /// Branching complexity in the spirit of "cognitive complexity": every loop,
-/// `if`, `match` and `let … else` counts 1 plus its nesting level, every
-/// further `else if` / `else` and every labeled `break` / `continue` counts 1.
-/// Closures and `async` blocks only deepen the nesting. A flat sequence of
-/// statements is 0, however long.
+/// `if` and `match` counts 1 plus its nesting level; every further
+/// `else if` / `else`, every `let … else` and every labeled `break` /
+/// `continue` (as a statement or as the value of a branch) counts 1.
+/// Closures and `async` blocks only deepen the nesting, other blocks do not
+/// even do that. A flat sequence of statements is 0, however long.
+///
+/// Only what the body shows as structures is seen: a closure whose body is
+/// neither a block nor a branch or loop is part of its statement, and so is
+/// a macro call unless its arguments are known to be expressions. The
+/// README describes these rules for users; keep it in step.
 pub fn complexity(body: &Body) -> u32 {
     fn below(body: &Body, id: NodeId, level: u32) -> u32 {
         let node = body.node(id);
