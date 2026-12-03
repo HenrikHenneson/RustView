@@ -204,27 +204,51 @@ impl Writer<'_> {
                 "None: no group of the {} modules calls each other in a cycle.",
                 h.modules
             ));
+        } else {
+            self.line(
+                "Modules that reach each other through calls can only be understood and \
+                 changed together. Links are listed with the fewest call sites first: \
+                 removing those (moving the called function, or passing the value in) \
+                 is usually the cheapest way to break the cycle.",
+            );
+            self.line("");
+            for c in &h.cycles {
+                self.cycle(c, "call");
+            }
+        }
+        self.possible_cycles();
+    }
+
+    /// Groups that are a cycle only through guessed calls: to be checked by
+    /// the reader, not counted.
+    fn possible_cycles(&mut self) {
+        let h = self.maintainability;
+        if h.possible_cycles.is_empty() {
             return;
         }
+        self.line("");
+        self.line(format!("### Possible cycles ({})", h.possible_cycles.len()));
+        self.line("");
         self.line(
-            "Modules that reach each other through calls can only be understood and \
-             changed together. Links are listed with the fewest call sites first: \
-             removing those (moving the called function, or passing the value in) \
-             is usually the cheapest way to break the cycle.",
+            "Not counted in the score or by `--gate`: these modules only form a cycle \
+             through method calls whose receiver type is not known and that were \
+             matched to the only project method of that name. If the receiver is a \
+             type of a dependency, there is no such call.",
         );
         self.line("");
-        for c in &h.cycles {
-            self.cycle(c);
+        for c in &h.possible_cycles {
+            self.cycle(c, "guessed call");
         }
     }
 
-    fn cycle(&mut self, c: &Cycle) {
+    /// A group with its links; `call` names what a link consists of.
+    fn cycle(&mut self, c: &Cycle, call: &str) {
         let names: Vec<String> = c.modules.iter().map(|&m| self.module(m)).collect();
         self.line(format!("- {}", names.join(", ")));
         for link in c.links.iter().take(MAX_LINKS) {
             let (f, node) = link.calls[0];
             self.line(format!(
-                "  - {} → {}: {} call{}, e.g. {} in `{}`",
+                "  - {} → {}: {} {call}{}, e.g. {} in `{}`",
                 self.module(link.from),
                 self.module(link.to),
                 link.calls.len(),

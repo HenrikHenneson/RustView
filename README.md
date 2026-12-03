@@ -248,7 +248,17 @@ after `cargo fmt` at the default width. Compare scores only between code
 that is formatted alike.
 
 For module cycles the report names the link with the fewest call sites —
-usually the cheapest one to remove.
+usually the cheapest one to remove. A cycle is only reported through calls
+whose callee is known: by path, by `self`, or by the receiver's declared
+type. A method call on a receiver of unknown type is matched to a project
+method only if that is the only one of that name and takes that many
+arguments — a guess, since the receiver can as well be a type of a
+dependency (`ctx.input(|i| i.viewport())` is egui's `viewport`, not the
+project's). Groups of modules that would only be a cycle through such
+guessed calls are listed as *possible cycles* to look at; they do not count
+for the score or the gate. The call graph and the thread overview show
+guessed calls like the others; `callers` / `callees` of the MCP server mark
+them.
 
 The score (0–100, grades A–E) is the share of code within the targets: code
 between target and limit counts half, code over a limit not at all; code is

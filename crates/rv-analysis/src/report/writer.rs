@@ -103,7 +103,8 @@ impl<'p> Report<'p> {
         self.line(
             "- Method calls are resolved by name and by the types written in struct \
              fields and signatures; calls through trait objects, generics or \
-             function pointers can be missing.",
+             function pointers can be missing, and a method found by its name \
+             alone can really be a method of a dependency.",
         );
         self.line("- `cfg` attributes are not evaluated; test code is only counted.");
         if self.not_followed > 0 {

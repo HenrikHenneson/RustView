@@ -218,6 +218,63 @@ fn finds_module_cycles_and_their_links() {
     assert_eq!(maintainability.modules_in_cycles(), 2);
 }
 
+/// `i.viewport()` is a method of a dependency; the project has one method
+/// of that name, in the module that calls `helper`.
+const GUESSED_CYCLE: &str = "
+mod a {
+    pub struct A;
+    impl A {
+        pub fn viewport(&self) {}
+        pub fn run(&self, ctx: &egui::Context) { crate::b::helper(ctx); }
+    }
+}
+mod b {
+    pub fn helper(ctx: &egui::Context) {
+        ctx.input(|i| i.viewport());
+    }
+}
+";
+
+#[test]
+fn a_call_guessed_from_the_method_name_makes_no_cycle() {
+    let p = rv_syn::load_str(GUESSED_CYCLE);
+    let calls = CallGraph::new(&p);
+    assert_eq!(calls.edges.iter().filter(|e| e.guessed).count(), 1);
+    let maintainability = Maintainability::new(&p, &calls);
+    assert!(maintainability.cycles.is_empty());
+    assert_eq!(maintainability.violations(), 0);
+    assert_eq!(maintainability.score().modules, 100);
+
+    // It is listed apart, with the guessed link only.
+    assert_eq!(maintainability.possible_cycles.len(), 1);
+    let possible = &maintainability.possible_cycles[0];
+    assert_eq!(possible.modules.len(), 2);
+    assert_eq!(possible.links.len(), 1);
+    let text = maintainability_report(&p, &maintainability);
+    for expected in [
+        "None: no group of the 2 modules calls each other in a cycle.",
+        "### Possible cycles (1)",
+        "- `snippet::a`, `snippet::b`",
+        "`snippet::b` → `snippet::a`: 1 guessed call, e.g. snippet.rs:11 in `helper`",
+    ] {
+        assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
+    }
+}
+
+#[test]
+fn a_cycle_through_known_calls_is_not_listed_as_possible_too() {
+    // The guessed call b -> a comes on top of the real one.
+    let src = GUESSED_CYCLE.replace(
+        "ctx.input(|i| i.viewport());",
+        "ctx.input(|i| i.viewport()); crate::a::A.viewport();",
+    );
+    let p = rv_syn::load_str(&src);
+    let maintainability = Maintainability::new(&p, &CallGraph::new(&p));
+    assert_eq!(maintainability.cycles.len(), 1);
+    assert!(maintainability.possible_cycles.is_empty());
+    assert!(!maintainability_report(&p, &maintainability).contains("Possible cycles"));
+}
+
 #[test]
 fn score_and_report() {
     let p = rv_syn::load_str(CYCLE);

@@ -185,9 +185,9 @@ fn thread_list(sites: &[crate::Site]) -> String {
 /// Who calls `f`, with the lines of the calls.
 pub fn callers(project: &Project, calls: &CallGraph, f: FnId) -> String {
     let loc = Loc::new(project);
-    let mut by: BTreeMap<FnId, Vec<u32>> = BTreeMap::new();
+    let mut by = CallLines::new();
     for e in calls.edges.iter().filter(|e| e.callee == f) {
-        by.entry(e.caller)
+        by.entry((e.caller, e.guessed))
             .or_default()
             .push(call_line(project, e.caller, e.node));
     }
@@ -205,9 +205,9 @@ pub fn callers(project: &Project, calls: &CallGraph, f: FnId) -> String {
 /// What `f` calls (project functions only), with the lines of the calls.
 pub fn callees(project: &Project, calls: &CallGraph, f: FnId) -> String {
     let loc = Loc::new(project);
-    let mut by: BTreeMap<FnId, Vec<u32>> = BTreeMap::new();
+    let mut by = CallLines::new();
     for e in calls.calls_from(f) {
-        by.entry(e.callee)
+        by.entry((e.callee, e.guessed))
             .or_default()
             .push(call_line(project, f, e.node));
     }
@@ -232,13 +232,22 @@ fn call_line(project: &Project, f: FnId, node: NodeId) -> u32 {
         .map_or(0, |b| b.node(node).span.start.line)
 }
 
-fn list_calls(out: &mut String, loc: &Loc, by: BTreeMap<FnId, Vec<u32>>) {
+/// Lines of the calls per function on the other end, guessed calls
+/// (`CallEdge::guessed`) apart.
+type CallLines = BTreeMap<(FnId, bool), Vec<u32>>;
+
+fn list_calls(out: &mut String, loc: &Loc, by: CallLines) {
     let total = by.len();
-    for (f, mut lines) in by.into_iter().take(MAX_ENTRIES) {
+    for ((f, guessed), mut lines) in by.into_iter().take(MAX_ENTRIES) {
         lines.sort_unstable();
         lines.dedup();
         let lines: Vec<String> = lines.iter().map(u32::to_string).collect();
-        let _ = writeln!(out, "- {} — line {}", loc.func(f), lines.join(", "));
+        let note = if guessed {
+            " (guessed from the method name, receiver type unknown)"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "- {} — line {}{note}", loc.func(f), lines.join(", "));
     }
     more(out, total);
 }

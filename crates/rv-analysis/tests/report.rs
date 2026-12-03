@@ -94,3 +94,73 @@ fn calling_a_local_closure_is_not_a_call_to_a_function_of_that_name() {
         .collect();
     assert_eq!(callers, ["real"]);
 }
+
+/// (caller, callee, guessed) of every call edge.
+fn edges(p: &rv_ir::Project) -> Vec<(&str, &str, bool)> {
+    CallGraph::new(p)
+        .edges
+        .iter()
+        .map(|e| {
+            let name = |f| p.function(f).qual_path.as_str();
+            (name(e.caller), name(e.callee), e.guessed)
+        })
+        .collect()
+}
+
+#[test]
+fn a_method_found_by_its_name_alone_is_marked_as_guessed() {
+    let p = rv_syn::load_str(
+        "struct Node;
+         impl Node {
+             fn open(self, open: bool) -> Self { self }
+             fn show(&self) {}
+             fn both(&self) { self.show(); }
+         }
+         fn typed(n: &Node) { n.show(); }
+         fn chain() { Node::default().show(); }
+         fn unknown(ctx: &egui::Context, flag: bool) {
+             ctx.input(|i| i.show());
+             egui::Window::new(\"x\").open(flag);
+         }",
+    );
+    assert_eq!(
+        edges(&p),
+        [
+            ("snippet::Node::both", "snippet::Node::show", false),
+            ("snippet::typed", "snippet::Node::show", false),
+            ("snippet::chain", "snippet::Node::show", false),
+            ("snippet::unknown", "snippet::Node::show", true),
+            ("snippet::unknown", "snippet::Node::open", true),
+        ]
+    );
+}
+
+#[test]
+fn a_method_call_only_resolves_to_a_method_it_fits() {
+    let p = rv_syn::load_str(
+        "struct Pen;
+         impl Pen {
+             fn line(&mut self, from: Pos, to: Pos) {}
+             fn fresh() -> Pen { Pen }
+             fn width(&self) -> f32 { 1.0 }
+             fn ui(&mut self, ui: &mut Ui) {}
+         }
+         struct Panel;
+         impl Panel {
+             fn ui(&mut self, ui: &mut Ui, frame: &mut Frame) {}
+         }
+         fn plot(plot: &mut PlotUi, pen: &mut Pen, a: Pos, b: Pos) {
+             plot.line(series(a, b));
+             pen.line(a, b);
+             plot.fresh();
+             plot.width(2.0);
+             egui::MenuBar::new().ui(ui, |ui| ui.separator());
+         }",
+    );
+    assert_eq!(
+        edges(&p),
+        [("snippet::plot", "snippet::Pen::line", false)],
+        "one argument is not `Pen::line`, `fresh` has no `self`, `width` takes nothing; \
+         the two arguments of `ui` do not pick `Panel::ui` out of two methods `ui`"
+    );
+}

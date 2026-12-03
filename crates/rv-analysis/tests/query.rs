@@ -123,3 +123,30 @@ fn outline_shows_structures_thread_starts_and_exits() {
         "{text}"
     );
 }
+
+#[test]
+fn guessed_calls_are_marked_in_callers_and_callees() {
+    let p = rv_syn::load_str(
+        "struct Teil;
+         impl Teil { fn pruefen(&self) {} }
+         fn sicher(t: &Teil) { t.pruefen(); }
+         fn geraten(x: &fremd::Ding) { x.pruefen(); }",
+    );
+    let calls = CallGraph::new(&p);
+    let pruefen = query::resolve_function(&p, "pruefen").unwrap();
+    let callers = query::callers(&p, &calls, pruefen);
+    assert!(
+        callers.contains("`snippet::sicher` (snippet.rs:3) — line 3\n"),
+        "{callers}"
+    );
+    assert!(
+        callers.contains(
+            "`snippet::geraten` (snippet.rs:4) — line 4 (guessed from the method name, \
+             receiver type unknown)"
+        ),
+        "{callers}"
+    );
+    let geraten = query::resolve_function(&p, "geraten").unwrap();
+    let callees = query::callees(&p, &calls, geraten);
+    assert!(callees.contains("line 4 (guessed from"), "{callees}");
+}

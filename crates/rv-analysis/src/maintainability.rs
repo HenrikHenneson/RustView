@@ -253,6 +253,10 @@ pub struct Maintainability {
     pub files: Vec<FileMeasures>,
     /// Modules that call each other in a cycle, largest group first.
     pub cycles: Vec<Cycle>,
+    /// Groups of modules that are a cycle only if method calls matched by
+    /// name alone are real calls, with those links. Listed, but neither
+    /// part of the score nor a violation.
+    pub possible_cycles: Vec<Cycle>,
     /// Modules that contain functions.
     pub modules: usize,
 }
@@ -277,11 +281,13 @@ impl Maintainability {
                 .total_cmp(&a.excess(&limits))
                 .then(a.f.cmp(&b.f))
         });
+        let found = cycles::find(project, calls);
         Maintainability {
             limits,
             functions,
             files: files(project),
-            cycles: cycles::find(project, calls),
+            cycles: found.cycles,
+            possible_cycles: found.possible,
             modules: project
                 .modules
                 .iter()
