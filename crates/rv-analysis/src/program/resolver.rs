@@ -1,9 +1,17 @@
 //! Resolves call sites to project functions, by path (module/crate aware)
-//! and for methods by `self`, the receiver's type or a unique name.
+//! and for methods by `self`, the receiver's type or — as a guess — a
+//! unique name.
 
 use std::collections::{HashMap, HashSet};
 
 use rv_ir::{CallKind, CallSite, FnId, FnOwner, Package, Project, TargetKind};
+
+/// The project function a call site calls.
+pub(super) struct Callee {
+    pub(super) f: FnId,
+    /// Found by the method name alone, see [`super::CallEdge::guessed`].
+    pub(super) guessed: bool,
+}
 
 /// Resolves call sites to project functions.
 pub(super) struct Resolver<'p> {
@@ -66,7 +74,7 @@ impl<'p> Resolver<'p> {
         crate_name(&self.project.function(f).qual_path)
     }
 
-    pub(super) fn resolve(&self, caller: FnId, call: &CallSite) -> Option<FnId> {
+    pub(super) fn resolve(&self, caller: FnId, call: &CallSite) -> Option<Callee> {
         let cands: Vec<FnId> = self
             .by_name
             .get(call.name())?
@@ -76,8 +84,13 @@ impl<'p> Resolver<'p> {
             .collect();
         match call.kind {
             CallKind::Macro => None,
-            CallKind::Function => self.resolve_function(caller, call, &cands),
-            CallKind::Method => self.resolve_method(caller, call, &cands),
+            CallKind::Function => {
+                let f = self.resolve_function(caller, call, &cands)?;
+                Some(Callee { f, guessed: false })
+            }
+            CallKind::Method => self
+                .resolve_method(caller, call, &cands)
+                .filter(|c| self.fits(c.f, call)),
         }
     }
 
@@ -155,10 +168,11 @@ impl<'p> Resolver<'p> {
     }
 
     /// `x.f()`: by `self`, by the receiver's type, by a type named in the
-    /// chain, or the only project method of that name.
-    fn resolve_method(&self, caller: FnId, call: &CallSite, cands: &[FnId]) -> Option<FnId> {
+    /// chain, or — as a guess — the only project method of that name.
+    fn resolve_method(&self, caller: FnId, call: &CallSite, cands: &[FnId]) -> Option<Callee> {
         let p = self.project;
         let owner_type = |c: FnId| self_type(&p.function(c).owner);
+        let known = |f: FnId| Callee { f, guessed: false };
         let methods: Vec<FnId> = cands
             .iter()
             .copied()
@@ -174,7 +188,8 @@ impl<'p> Resolver<'p> {
             return methods
                 .iter()
                 .copied()
-                .find(|&c| own.is_some() && owner_type(c) == own);
+                .find(|&c| own.is_some() && owner_type(c) == own)
+                .map(known);
         }
         // Type of the receiver: a field's declared type or a variable's annotation.
         let hints = self.receiver_types(caller, call);
@@ -184,7 +199,7 @@ impl<'p> Resolver<'p> {
             .filter(|&c| owner_type(c).is_some_and(|t| hints.iter().any(|h| h == t)))
             .collect();
         if by_hint.len() == 1 {
-            return Some(by_hint[0]);
+            return Some(known(by_hint[0]));
         }
         // A type named in the chain (`Faden::neu(..).laufen()`).
         let typed: Vec<FnId> = methods
@@ -193,12 +208,27 @@ impl<'p> Resolver<'p> {
             .filter(|&c| owner_type(c).is_some_and(|t| call.path.iter().any(|s| s == t)))
             .collect();
         if typed.len() == 1 {
-            return Some(typed[0]);
+            return Some(known(typed[0]));
         }
         // The only project method of that name — unless the name is so
         // common on std types that the receiver is more likely a `Vec`,
-        // `str`, `Option`, ... than the project type.
-        (methods.len() == 1 && !STD_METHODS.contains(&call.name())).then(|| methods[0])
+        // `str`, `Option`, ... than the project type. Nothing says that the
+        // receiver is a project type at all (`ctx.input(|i| i.viewport())`
+        // calls egui's `viewport`, whatever the project's own types have):
+        // a guess, and marked as one.
+        (methods.len() == 1 && !STD_METHODS.contains(&call.name())).then(|| Callee {
+            f: methods[0],
+            guessed: true,
+        })
+    }
+
+    /// Whether the method call can be a call of `callee` at all: Rust has no
+    /// overloading, so `x.f(a)` only calls a function with a `self`
+    /// parameter and exactly one more. This only rejects what was found; it
+    /// does not pick one of several methods of the same name.
+    fn fits(&self, callee: FnId, call: &CallSite) -> bool {
+        let params = &self.project.function(callee).sig.params;
+        params.first().is_some_and(|p| p.pat == "self") && params.len() == call.args.len() + 1
     }
 
     /// Type names that may be the receiver's type: from the declared type of

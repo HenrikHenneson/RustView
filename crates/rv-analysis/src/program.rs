@@ -3,8 +3,10 @@
 //! connected by channels and shared state across function boundaries.
 //!
 //! Approximations (purely syntactic):
-//! - Calls are resolved by path (module/crate aware) and methods by `self`
-//!   or by a unique name; ambiguous calls are left out instead of guessed.
+//! - Calls are resolved by path (module/crate aware) and methods by `self`,
+//!   by the receiver's declared type or by a unique name; ambiguous calls
+//!   are left out. A method found by its name alone is a guess
+//!   ([`CallEdge::guessed`]): the receiver may be a type of a dependency.
 //! - Trait impls of a type whose constructor a thread reaches are treated as
 //!   callbacks run by that thread (e.g. `impl eframe::App for App`).
 //! - Channel ends and shared handles are followed through clones and call

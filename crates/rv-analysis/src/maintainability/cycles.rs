@@ -1,5 +1,10 @@
 //! Modules that call each other in a cycle. Such modules cannot be
 //! understood, tested or moved one at a time.
+//!
+//! Only calls whose callee is known make a cycle. Method calls matched by
+//! name alone ([`crate::program::CallEdge::guessed`]) may be calls into a
+//! dependency; what would be a cycle only with them is kept apart as
+//! *possible*.
 
 use std::collections::BTreeMap;
 
@@ -29,9 +34,35 @@ pub struct CycleLink {
 /// Call sites between two different modules.
 type Links = BTreeMap<(ModuleId, ModuleId), Vec<(FnId, NodeId)>>;
 
-pub(super) fn find(project: &Project, calls: &CallGraph) -> Vec<Cycle> {
+/// The cycles of a project.
+pub(super) struct Found {
+    /// Through calls with a known callee.
+    pub(super) cycles: Vec<Cycle>,
+    /// Groups that are a cycle (or a larger one) only if the guessed calls
+    /// are real; their links are the guessed ones.
+    pub(super) possible: Vec<Cycle>,
+}
+
+pub(super) fn find(project: &Project, calls: &CallGraph) -> Found {
+    let modules = project.modules.len();
+    let known = links(project, calls, false);
+    let all = links(project, calls, true);
+    let cycles = groups(modules, &known);
+    let possible = groups(modules, &all)
+        .into_iter()
+        .filter(|c| !cycles.iter().any(|k| k.modules == c.modules))
+        .map(|mut c| {
+            c.links.retain(|l| !known.contains_key(&(l.from, l.to)));
+            c
+        })
+        .collect();
+    Found { cycles, possible }
+}
+
+/// Call sites between different modules, with or without the guessed calls.
+fn links(project: &Project, calls: &CallGraph, guessed: bool) -> Links {
     let mut links = Links::new();
-    for e in &calls.edges {
+    for e in calls.edges.iter().filter(|e| guessed || !e.guessed) {
         let from = project.function(e.caller).module;
         let to = project.function(e.callee).module;
         if from != to {
@@ -41,7 +72,12 @@ pub(super) fn find(project: &Project, calls: &CallGraph) -> Vec<Cycle> {
                 .push((e.caller, e.node));
         }
     }
-    let mut successors = vec![Vec::new(); project.modules.len()];
+    links
+}
+
+/// The groups of modules that reach each other through `links`, largest first.
+fn groups(modules: usize, links: &Links) -> Vec<Cycle> {
+    let mut successors = vec![Vec::new(); modules];
     for &(from, to) in links.keys() {
         successors[from.index()].push(to.index());
     }
@@ -49,7 +85,7 @@ pub(super) fn find(project: &Project, calls: &CallGraph) -> Vec<Cycle> {
         .run()
         .into_iter()
         .filter(|c| c.len() > 1)
-        .map(|c| cycle(c, &links))
+        .map(|c| cycle(c, links))
         .collect();
     cycles.sort_by_key(|c| (std::cmp::Reverse(c.modules.len()), c.modules[0]));
     cycles

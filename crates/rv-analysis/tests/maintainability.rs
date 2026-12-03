@@ -42,6 +42,144 @@ fn closures_deepen_but_do_not_count() {
     assert_eq!(nesting(&body), 2);
 }
 
+/// The rules as the README states them, one case per rule.
+#[test]
+fn complexity_rules_of_the_readme() {
+    let cases = [
+        // `let … else` is 1 at any level (for: 1); what is inside its
+        // block is one level deeper (if: 1 + 2).
+        (
+            "fn f(v: Vec<Option<u32>>) { for x in v { let Some(y) = x else { continue; }; } }",
+            1 + 1,
+        ),
+        (
+            "fn f(v: Vec<Option<u32>>) {
+                for x in v { let Some(y) = x else { if a() { b(); } continue; }; }
+            }",
+            1 + 1 + 3,
+        ),
+        // Every further `else if` / `else` is 1.
+        ("fn f() { if a() { } else if b() { } else { } }", 3),
+        (
+            "fn f() { while let Some(x) = it() { if let Some(y) = x { } } }",
+            1 + 2,
+        ),
+        // A labelled `break` / `continue` is 1, an unlabelled one nothing.
+        ("fn f() { 'a: loop { loop { break; } } }", 1 + 2),
+        ("fn f() { 'a: loop { loop { break 'a; } } }", 1 + 2 + 1),
+        ("fn f() { 'a: loop { loop { continue 'a; } } }", 1 + 2 + 1),
+        (
+            "fn f() { 'a: loop { match x() { 1 => break 'a, _ => {} } } }",
+            1 + 2 + 1,
+        ),
+        // A `match` is 1 plus its level whatever the number of arms; guards,
+        // `?`, `&&` / `||` and `matches!` are nothing.
+        (
+            "fn f(a: u32) -> u32 { match a { 1 => 1, 2 => 2, 3 => 3, 4 => 4, _ => 0 } }",
+            1,
+        ),
+        (
+            "fn f(a: u32) { match a { x if x > 1 && x < 4 => {}, _ => {} } }",
+            1,
+        ),
+        (
+            "fn f(a: Option<u32>) -> Option<u32> {
+                let b = a?;
+                let c = b > 1 && b < 5 || b == 9;
+                let d = matches!(a, Some(1) | Some(2));
+                Some(b)
+            }",
+            0,
+        ),
+        // Blocks are nothing and do not deepen the level.
+        ("fn f() { { if a() { } } unsafe { if a() { } } }", 1 + 1),
+        // `async` blocks deepen it like closures.
+        ("fn f() { let t = async { if x() { y(); } }; }", 2),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(complexity(&body_of(src)), expected, "{src}");
+    }
+}
+
+#[test]
+fn only_closures_with_a_block_or_a_branch_as_body_deepen() {
+    let cases = [
+        (
+            "fn f(v: Vec<u32>) { let w: Vec<u32> = v.iter().map(|x| x + 1).collect(); }",
+            0,
+        ),
+        ("fn f() { run(|| if x() { y() }); }", 2),
+        // The outer closure is an expression (a call), the inner one a block.
+        (
+            "fn f(ui: &mut Ui) { ui.horizontal(|ui| ui.vertical(|ui| { if x() { y(); } })); }",
+            2,
+        ),
+        (
+            "fn f(ui: &mut Ui) {
+                ui.horizontal(|ui| { ui.vertical(|ui| { if x() { y(); } }); });
+            }",
+            3,
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(complexity(&body_of(src)), expected, "{src}");
+    }
+}
+
+#[test]
+fn branches_in_macros_count_only_for_known_macros() {
+    let cases = [
+        (
+            "fn f(a: bool) { println!(\"{}\", if a { 1 } else { 2 }); }",
+            2,
+        ),
+        ("fn f(a: bool) { let v = vec![if a { 1 } else { 2 }]; }", 2),
+        (
+            "fn f(a: bool) { log::info!(\"{}\", match a { true => 1, false => 2 }); }",
+            1,
+        ),
+        ("fn f(a: bool) { my_macro!(if a { 1 } else { 2 }); }", 0),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(complexity(&body_of(src)), expected, "{src}");
+    }
+}
+
+#[test]
+fn function_length_is_from_brace_to_brace() {
+    let p = rv_syn::load_str(
+        "/// Not counted.
+fn outer(
+    a: u32,
+) -> u32 {
+    // comment
+
+    fn inner() {
+        if x() {
+            y();
+        }
+    }
+    a
+}
+",
+    );
+    let maintainability = Maintainability::new(&p, &CallGraph::new(&p));
+    let measures = |name: &str| {
+        let found = maintainability
+            .functions
+            .iter()
+            .find(|f| p.function(f.f).name == name);
+        *found.expect("function")
+    };
+    // From the line of `{` to the line of `}`, blank lines, comments and
+    // the nested function included; the signature above is not.
+    assert_eq!(measures("outer").value(Measure::Lines), 10);
+    assert_eq!(measures("inner").value(Measure::Lines), 5);
+    // The nested function is measured on its own.
+    assert_eq!(measures("outer").value(Measure::Complexity), 0);
+    assert_eq!(measures("inner").value(Measure::Complexity), 1);
+}
+
 #[test]
 fn limit_levels() {
     let limit = Limit { target: 4, max: 6 };
@@ -80,6 +218,63 @@ fn finds_module_cycles_and_their_links() {
     assert_eq!(maintainability.modules_in_cycles(), 2);
 }
 
+/// `i.viewport()` is a method of a dependency; the project has one method
+/// of that name, in the module that calls `helper`.
+const GUESSED_CYCLE: &str = "
+mod a {
+    pub struct A;
+    impl A {
+        pub fn viewport(&self) {}
+        pub fn run(&self, ctx: &egui::Context) { crate::b::helper(ctx); }
+    }
+}
+mod b {
+    pub fn helper(ctx: &egui::Context) {
+        ctx.input(|i| i.viewport());
+    }
+}
+";
+
+#[test]
+fn a_call_guessed_from_the_method_name_makes_no_cycle() {
+    let p = rv_syn::load_str(GUESSED_CYCLE);
+    let calls = CallGraph::new(&p);
+    assert_eq!(calls.edges.iter().filter(|e| e.guessed).count(), 1);
+    let maintainability = Maintainability::new(&p, &calls);
+    assert!(maintainability.cycles.is_empty());
+    assert_eq!(maintainability.violations(), 0);
+    assert_eq!(maintainability.score().modules, 100);
+
+    // It is listed apart, with the guessed link only.
+    assert_eq!(maintainability.possible_cycles.len(), 1);
+    let possible = &maintainability.possible_cycles[0];
+    assert_eq!(possible.modules.len(), 2);
+    assert_eq!(possible.links.len(), 1);
+    let text = maintainability_report(&p, &maintainability);
+    for expected in [
+        "None: no group of the 2 modules calls each other in a cycle.",
+        "### Possible cycles (1)",
+        "- `snippet::a`, `snippet::b`",
+        "`snippet::b` → `snippet::a`: 1 guessed call, e.g. snippet.rs:11 in `helper`",
+    ] {
+        assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
+    }
+}
+
+#[test]
+fn a_cycle_through_known_calls_is_not_listed_as_possible_too() {
+    // The guessed call b -> a comes on top of the real one.
+    let src = GUESSED_CYCLE.replace(
+        "ctx.input(|i| i.viewport());",
+        "ctx.input(|i| i.viewport()); crate::a::A.viewport();",
+    );
+    let p = rv_syn::load_str(&src);
+    let maintainability = Maintainability::new(&p, &CallGraph::new(&p));
+    assert_eq!(maintainability.cycles.len(), 1);
+    assert!(maintainability.possible_cycles.is_empty());
+    assert!(!maintainability_report(&p, &maintainability).contains("Possible cycles"));
+}
+
 #[test]
 fn score_and_report() {
     let p = rv_syn::load_str(CYCLE);
@@ -104,6 +299,67 @@ fn score_and_report() {
     ] {
         assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
     }
+}
+
+/// Lines of the only file of `src`, as the file measure counts them.
+fn file_lines(src: &str) -> u32 {
+    let p = rv_syn::load_str(src);
+    let maintainability = Maintainability::new(&p, &CallGraph::new(&p));
+    assert_eq!(maintainability.files.len(), 1);
+    maintainability.files[0].lines
+}
+
+#[test]
+fn file_length_is_the_same_with_tests_inline_or_in_their_own_file() {
+    let code = "pub fn f() -> u32 {\n    1\n}\n\n";
+    let inline = format!(
+        "{code}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    \
+         fn one() {{\n        assert_eq!(f(), 1);\n    }}\n}}\n"
+    );
+    let own_file = format!("{code}#[cfg(test)]\nmod tests;\n");
+    assert_eq!(inline.lines().count(), 13);
+    assert_eq!(file_lines(code), 4);
+    assert_eq!(file_lines(&inline), 4);
+    assert_eq!(file_lines(&own_file), 4);
+}
+
+#[test]
+fn file_length_leaves_out_every_test_only_item() {
+    let src = "
+#[cfg(test)]
+use std::collections::HashMap;
+
+pub struct S;
+
+impl S {
+    pub fn f(&self) {}
+
+    /// Only for tests.
+    #[cfg(test)]
+    fn probe(&self) -> u32 {
+        1
+    }
+}
+
+#[cfg(not(test))]
+pub fn real() {}
+
+#[test]
+fn free_test() {
+    S.f();
+}
+
+mod inner {
+    #[cfg(all(test, unix))]
+    mod tests {
+        #[test]
+        fn nested() {}
+    }
+}
+";
+    // 2 (use) + 5 (probe) + 4 (free_test) + 5 (inner::tests) of 31 lines.
+    assert_eq!(src.lines().count(), 31);
+    assert_eq!(file_lines(src), 31 - 16);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //!
 //! - **functions**: length, branching complexity, nesting depth and number
 //!   of parameters;
-//! - **files**: length;
+//! - **files**: length, without test code;
 //! - **modules**: groups of modules that call each other in a cycle.
 //!
 //! Every measure has a *target* (fine below it) and a *limit* (twice the
@@ -90,7 +90,7 @@ pub struct Limits {
     pub nesting: Limit,
     /// Parameters without `self`.
     pub params: Limit,
-    /// Lines of a source file.
+    /// Lines of a source file without its test-only items.
     pub file_lines: Limit,
 }
 
@@ -177,6 +177,7 @@ impl FnMeasures {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileMeasures {
     pub file: FileId,
+    /// Without the lines of test-only items (`#[cfg(test)]`, `#[test]`).
     pub lines: u32,
 }
 
@@ -252,6 +253,10 @@ pub struct Maintainability {
     pub files: Vec<FileMeasures>,
     /// Modules that call each other in a cycle, largest group first.
     pub cycles: Vec<Cycle>,
+    /// Groups of modules that are a cycle only if method calls matched by
+    /// name alone are real calls, with those links. Listed, but neither
+    /// part of the score nor a violation.
+    pub possible_cycles: Vec<Cycle>,
     /// Modules that contain functions.
     pub modules: usize,
 }
@@ -276,11 +281,13 @@ impl Maintainability {
                 .total_cmp(&a.excess(&limits))
                 .then(a.f.cmp(&b.f))
         });
+        let found = cycles::find(project, calls);
         Maintainability {
             limits,
             functions,
             files: files(project),
-            cycles: cycles::find(project, calls),
+            cycles: found.cycles,
+            possible_cycles: found.possible,
             modules: project
                 .modules
                 .iter()
@@ -350,7 +357,9 @@ impl Maintainability {
     }
 }
 
-/// Files that hold analyzed modules, longest first.
+/// Files that hold analyzed modules, longest first. Test code does not
+/// count, wherever it is: neither an inline `#[cfg(test)] mod tests { .. }`
+/// nor the file of `#[cfg(test)] mod tests;`.
 fn files(project: &Project) -> Vec<FileMeasures> {
     let mut ids: Vec<FileId> = project.modules.iter().map(|m| m.file).collect();
     ids.sort();
@@ -359,7 +368,7 @@ fn files(project: &Project) -> Vec<FileMeasures> {
         .into_iter()
         .map(|file| FileMeasures {
             file,
-            lines: project.file(file).text.lines().count() as u32,
+            lines: project.file(file).code_lines(),
         })
         .collect();
     files.sort_by_key(|f| (std::cmp::Reverse(f.lines), f.file));
@@ -386,10 +395,16 @@ pub fn nesting(body: &Body) -> u32 {
 }
 
 /// Branching complexity in the spirit of "cognitive complexity": every loop,
-/// `if`, `match` and `let … else` counts 1 plus its nesting level, every
-/// further `else if` / `else` and every labeled `break` / `continue` counts 1.
-/// Closures and `async` blocks only deepen the nesting. A flat sequence of
-/// statements is 0, however long.
+/// `if` and `match` counts 1 plus its nesting level; every further
+/// `else if` / `else`, every `let … else` and every labeled `break` /
+/// `continue` (as a statement or as the value of a branch) counts 1.
+/// Closures and `async` blocks only deepen the nesting, other blocks do not
+/// even do that. A flat sequence of statements is 0, however long.
+///
+/// Only what the body shows as structures is seen: a closure whose body is
+/// neither a block nor a branch or loop is part of its statement, and so is
+/// a macro call unless its arguments are known to be expressions. The
+/// README describes these rules for users; keep it in step.
 pub fn complexity(body: &Body) -> u32 {
     fn below(body: &Body, id: NodeId, level: u32) -> u32 {
         let node = body.node(id);

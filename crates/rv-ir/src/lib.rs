@@ -165,8 +165,18 @@ pub struct SourceFile {
     pub path: PathBuf,
     pub text: Arc<str>,
     pub lines: LineIndex,
+    /// Lines taken by test-only items (`#[cfg(test)]` items and `#[test]`
+    /// functions with their attributes and doc comments).
+    pub test_lines: u32,
     /// Set if the file could not be parsed; the text is still available.
     pub parse_error: Option<String>,
+}
+
+impl SourceFile {
+    /// Lines of the file without its test-only items.
+    pub fn code_lines(&self) -> u32 {
+        (self.text.lines().count() as u32).saturating_sub(self.test_lines)
+    }
 }
 
 #[derive(Debug)]

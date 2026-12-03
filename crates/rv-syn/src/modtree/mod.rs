@@ -17,7 +17,7 @@ use crate::source::{Parsed, Source, is_skipped_dir, parse, read_lossy};
 mod attrs;
 mod functions;
 
-use attrs::{count_tests, is_cfg_test, is_shown, path_attr};
+use attrs::{count_tests, is_cfg_test, is_shown, path_attr, test_lines};
 use functions::{FnItem, impl_owner};
 
 pub(crate) fn build(
@@ -203,6 +203,7 @@ impl Builder {
             path: path.to_path_buf(),
             lines: LineIndex::new(&parsed.text),
             text: Arc::from(parsed.text.as_str()),
+            test_lines: parsed.result.as_ref().map_or(0, test_lines),
             parse_error,
         });
         self.file_ids.insert(path.to_path_buf(), id);
