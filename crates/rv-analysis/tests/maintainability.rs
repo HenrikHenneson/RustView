@@ -106,6 +106,67 @@ fn score_and_report() {
     }
 }
 
+/// Lines of the only file of `src`, as the file measure counts them.
+fn file_lines(src: &str) -> u32 {
+    let p = rv_syn::load_str(src);
+    let maintainability = Maintainability::new(&p, &CallGraph::new(&p));
+    assert_eq!(maintainability.files.len(), 1);
+    maintainability.files[0].lines
+}
+
+#[test]
+fn file_length_is_the_same_with_tests_inline_or_in_their_own_file() {
+    let code = "pub fn f() -> u32 {\n    1\n}\n\n";
+    let inline = format!(
+        "{code}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    \
+         fn one() {{\n        assert_eq!(f(), 1);\n    }}\n}}\n"
+    );
+    let own_file = format!("{code}#[cfg(test)]\nmod tests;\n");
+    assert_eq!(inline.lines().count(), 13);
+    assert_eq!(file_lines(code), 4);
+    assert_eq!(file_lines(&inline), 4);
+    assert_eq!(file_lines(&own_file), 4);
+}
+
+#[test]
+fn file_length_leaves_out_every_test_only_item() {
+    let src = "
+#[cfg(test)]
+use std::collections::HashMap;
+
+pub struct S;
+
+impl S {
+    pub fn f(&self) {}
+
+    /// Only for tests.
+    #[cfg(test)]
+    fn probe(&self) -> u32 {
+        1
+    }
+}
+
+#[cfg(not(test))]
+pub fn real() {}
+
+#[test]
+fn free_test() {
+    S.f();
+}
+
+mod inner {
+    #[cfg(all(test, unix))]
+    mod tests {
+        #[test]
+        fn nested() {}
+    }
+}
+";
+    // 2 (use) + 5 (probe) + 4 (free_test) + 5 (inner::tests) of 31 lines.
+    assert_eq!(src.lines().count(), 31);
+    assert_eq!(file_lines(src), 31 - 16);
+}
+
 #[test]
 fn clean_code_scores_full() {
     let p = rv_syn::load_str("fn main() { helper(); }\nfn helper() {}");

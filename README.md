@@ -220,7 +220,10 @@ call cycles 20 %.
 
 `--gate` makes it a check for CI: exit status 1 if a function or file is over
 a limit or modules form a cycle. RustView checks itself this way in its own
-CI. Like everything else the measure is syntactic; test code is not included.
+CI. Like everything else the measure is syntactic; test code is not included:
+`#[cfg(test)]` items and `#[test]` functions count neither as functions nor
+as lines of their file, whether the tests are inline or in a file of their
+own.
 
 ## MCP server and Claude Code plugin
 

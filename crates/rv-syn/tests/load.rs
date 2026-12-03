@@ -100,6 +100,11 @@ fn tests_are_counted_not_shown() {
             .iter()
             .all(|f| f.name != "a" && f.name != "it_works")
     );
+    // `#[cfg(test)] mod tests { .. }` at the end of lib.rs.
+    let lib = p.files.iter().find(|f| f.path.ends_with("lib.rs")).unwrap();
+    assert_eq!(lib.text.lines().count(), 44);
+    assert_eq!(lib.test_lines, 7);
+    assert_eq!(lib.code_lines(), 37);
 }
 
 #[test]

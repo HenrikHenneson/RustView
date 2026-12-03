@@ -4,7 +4,7 @@
 //!
 //! - **functions**: length, branching complexity, nesting depth and number
 //!   of parameters;
-//! - **files**: length;
+//! - **files**: length, without test code;
 //! - **modules**: groups of modules that call each other in a cycle.
 //!
 //! Every measure has a *target* (fine below it) and a *limit* (twice the
@@ -90,7 +90,7 @@ pub struct Limits {
     pub nesting: Limit,
     /// Parameters without `self`.
     pub params: Limit,
-    /// Lines of a source file.
+    /// Lines of a source file without its test-only items.
     pub file_lines: Limit,
 }
 
@@ -177,6 +177,7 @@ impl FnMeasures {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileMeasures {
     pub file: FileId,
+    /// Without the lines of test-only items (`#[cfg(test)]`, `#[test]`).
     pub lines: u32,
 }
 
@@ -350,7 +351,9 @@ impl Maintainability {
     }
 }
 
-/// Files that hold analyzed modules, longest first.
+/// Files that hold analyzed modules, longest first. Test code does not
+/// count, wherever it is: neither an inline `#[cfg(test)] mod tests { .. }`
+/// nor the file of `#[cfg(test)] mod tests;`.
 fn files(project: &Project) -> Vec<FileMeasures> {
     let mut ids: Vec<FileId> = project.modules.iter().map(|m| m.file).collect();
     ids.sort();
@@ -359,7 +362,7 @@ fn files(project: &Project) -> Vec<FileMeasures> {
         .into_iter()
         .map(|file| FileMeasures {
             file,
-            lines: project.file(file).text.lines().count() as u32,
+            lines: project.file(file).code_lines(),
         })
         .collect();
     files.sort_by_key(|f| (std::cmp::Reverse(f.lines), f.file));

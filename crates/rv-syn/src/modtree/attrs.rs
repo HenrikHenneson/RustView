@@ -1,7 +1,9 @@
 //! Attributes that decide how an item is treated: `#[path]`, `#[cfg(test)]`
-//! and `#[test]`; counting the tests in code that is not shown.
+//! and `#[test]`; counting the tests in code that is not shown and the lines
+//! they take.
 
 use rv_ir::TestSummary;
+use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 /// The file named by `#[path = "..."]`.
@@ -93,5 +95,80 @@ impl<'ast> Visit<'ast> for TestCounter {
             self.0 += 1;
         }
         syn::visit::visit_impl_item_fn(self, f);
+    }
+}
+
+/// Lines of a file taken by test-only items: everything that is
+/// `#[cfg(test)]` (modules, functions, impls, imports, ...) and `#[test]`
+/// functions, from the first attribute or doc comment to the end of the item.
+/// A line is counted once.
+pub(super) fn test_lines(ast: &syn::File) -> u32 {
+    let mut v = TestLines(Vec::new());
+    v.visit_file(ast);
+    v.0.sort_unstable();
+    let mut lines = 0;
+    let mut counted = 0;
+    for (start, end) in v.0 {
+        let start = start.max(counted + 1);
+        if start <= end {
+            lines += end - start + 1;
+            counted = end;
+        }
+    }
+    lines as u32
+}
+
+/// First and last line of every test-only item, outermost items only.
+struct TestLines(Vec<(usize, usize)>);
+
+impl TestLines {
+    /// Remember the lines of an item if it is test-only.
+    fn test_only(&mut self, attrs: &[syn::Attribute], span: proc_macro2::Span) -> bool {
+        let test = is_cfg_test(attrs) || has_test_attr(attrs);
+        if test {
+            self.0.push((span.start().line, span.end().line));
+        }
+        test
+    }
+}
+
+impl<'ast> Visit<'ast> for TestLines {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        if !self.test_only(item_attrs(item), item.span()) {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        if !self.test_only(&f.attrs, f.span()) {
+            syn::visit::visit_impl_item_fn(self, f);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        if !self.test_only(&f.attrs, f.span()) {
+            syn::visit::visit_trait_item_fn(self, f);
+        }
+    }
+}
+
+fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+    match item {
+        syn::Item::Const(syn::ItemConst { attrs, .. })
+        | syn::Item::Enum(syn::ItemEnum { attrs, .. })
+        | syn::Item::ExternCrate(syn::ItemExternCrate { attrs, .. })
+        | syn::Item::Fn(syn::ItemFn { attrs, .. })
+        | syn::Item::ForeignMod(syn::ItemForeignMod { attrs, .. })
+        | syn::Item::Impl(syn::ItemImpl { attrs, .. })
+        | syn::Item::Macro(syn::ItemMacro { attrs, .. })
+        | syn::Item::Mod(syn::ItemMod { attrs, .. })
+        | syn::Item::Static(syn::ItemStatic { attrs, .. })
+        | syn::Item::Struct(syn::ItemStruct { attrs, .. })
+        | syn::Item::Trait(syn::ItemTrait { attrs, .. })
+        | syn::Item::TraitAlias(syn::ItemTraitAlias { attrs, .. })
+        | syn::Item::Type(syn::ItemType { attrs, .. })
+        | syn::Item::Union(syn::ItemUnion { attrs, .. })
+        | syn::Item::Use(syn::ItemUse { attrs, .. }) => attrs,
+        _ => &[],
     }
 }
