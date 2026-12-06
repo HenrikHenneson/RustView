@@ -90,7 +90,8 @@ by dropping a folder or `.rs` file onto the window.
   below) to FILE or stdout without opening a window.
 - `--maintainability [FILE]` writes the [maintainability](#maintainability)
   findings of the project as Markdown; with `--gate` the exit status is 1 if
-  anything is over a limit.
+  anything is over a limit, with `--format json` it writes every function
+  and file with its measures instead.
 - `--tab report` or `--tab maintainability` starts with that tab.
 - `--select ec_task::ethercat_task` selects a function after loading
   (full qualified path or any `::`-suffix of it).
@@ -272,6 +273,56 @@ CI. Like everything else the measure is syntactic; test code is not included:
 `#[cfg(test)]` items and `#[test]` functions count neither as functions nor
 as lines of their file, whether the tests are inline or in a file of their
 own.
+
+### Accepted findings
+
+Some findings are deliberate and can only be changed by changing an
+interface: a trait method, an FFI or plugin entry point, a numerical kernel
+whose signature a specification gives. Such a measure can be *accepted* for
+a function, in two ways:
+
+- the matching Clippy lint in `#[allow(..)]` or `#[expect(..)]` on the
+  function or on its `impl` / `trait` block — the convention Rust code
+  already uses to say "this is on purpose":
+
+  | measure | lint |
+  |---|---|
+  | parameters | `clippy::too_many_arguments` |
+  | function length | `clippy::too_many_lines` |
+  | complexity | `clippy::cognitive_complexity` |
+  | nesting depth | `clippy::excessive_nesting` |
+
+- without touching the code, in the `Cargo.toml` that is opened
+  (`[package…]` or `[workspace.metadata.rustview.maintainability]`):
+
+  ```toml
+  [package.metadata.rustview.maintainability]
+  accept = ["diffusion::vorlaeufig: parameters", "kernels::*: parameters, lines"]
+  limits = { parameters = { target = 6, limit = 8 }, file_lines = { target = 400, limit = 800 } }
+  ```
+
+  An `accept` entry is a function path and the measures accepted for it; the
+  path matches the end of the function's path, and `*` stands for one
+  segment. `limits` sets target and limit of `lines`, `complexity`,
+  `nesting`, `parameters` and `file_lines`; the package's settings win over
+  the workspace's.
+
+Accepted measures count neither for the score nor for `--gate`, but they do
+not disappear: the report lists them under *Accepted* with what accepted
+them, and the header gives the score counting them as well. Entries that
+cannot be read and `accept` entries that name no function are listed under
+*Configuration*.
+
+### JSON
+
+`--maintainability --format json` writes the same analysis for tools and CI:
+the RustView version, the limits, the score rounded and unrounded (also
+counting accepted findings), every non-test function with path, file, line,
+length, complexity, nesting, parameters, level and what is accepted, every
+file with its length, and the module cycles. Unlike the Markdown report it
+lists the functions within the targets too, so a score can be recomputed or
+compared between runs and RustView versions. `format` gives the version of
+the layout; within one version fields are only added.
 
 ## MCP server and Claude Code plugin
 

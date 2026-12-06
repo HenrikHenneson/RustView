@@ -5,7 +5,7 @@ use rv_ir::{FnId, FnOwner, Function, ModuleId, Param, ParamMode};
 use syn::spanned::Spanned;
 
 use super::Builder;
-use super::attrs::has_test_attr;
+use super::attrs::{allowed_lints, has_test_attr, with_lints};
 use crate::source::{Parsed, Source};
 
 /// A function with a body as it stands in the syntax tree.
@@ -14,14 +14,18 @@ pub(super) struct FnItem<'a> {
     pub(super) block: &'a syn::Block,
     /// The whole item, attributes included.
     pub(super) span: proc_macro2::Span,
+    /// Lints allowed on the function and its `impl` or `trait` block.
+    pub(super) allowed_lints: Vec<String>,
 }
 
 impl<'a> FnItem<'a> {
-    pub(super) fn of_impl(f: &'a syn::ImplItemFn) -> Self {
+    /// A method; `outer` are the lints allowed on its `impl` block.
+    pub(super) fn of_impl(f: &'a syn::ImplItemFn, outer: &[String]) -> Self {
         FnItem {
             sig: &f.sig,
             block: &f.block,
             span: f.span(),
+            allowed_lints: with_lints(outer, &f.attrs),
         }
     }
 
@@ -30,6 +34,7 @@ impl<'a> FnItem<'a> {
             sig: &f.sig,
             block: &f.block,
             span: f.span(),
+            allowed_lints: allowed_lints(&f.attrs),
         }
     }
 }
@@ -52,7 +57,12 @@ impl Builder {
         owner: FnOwner,
         item: FnItem,
     ) -> FnId {
-        let FnItem { sig, block, span } = item;
+        let FnItem {
+            sig,
+            block,
+            span,
+            allowed_lints,
+        } = item;
         let span = src.span(span);
         let id = FnId(self.project.functions.len() as u32);
         let name = syn::ext::IdentExt::unraw(&sig.ident).to_string();
@@ -69,6 +79,7 @@ impl Builder {
             name_span,
             body_span: Some(src.span(block.span())),
             body: Some(body),
+            allowed_lints,
         });
         self.project.modules[m.index()].functions.push(id);
         self.nested_items(src, m, id, block);
@@ -106,9 +117,10 @@ impl Builder {
                 }
                 syn::Item::Impl(imp) => {
                     let owner = impl_owner(src.parsed, imp);
+                    let outer = allowed_lints(&imp.attrs);
                     for ii in &imp.items {
                         if let syn::ImplItem::Fn(f) = ii {
-                            self.function(src, m, owner.clone(), FnItem::of_impl(f));
+                            self.function(src, m, owner.clone(), FnItem::of_impl(f, &outer));
                         }
                     }
                 }

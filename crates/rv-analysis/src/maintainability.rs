@@ -11,120 +11,28 @@
 //! target or the usual lint default; above it the code should be split).
 //! The score weighs code by its lines, so one huge function counts as much
 //! as the many small ones it could be split into.
+//!
+//! A measure can be *accepted* for a function where it is deliberate: by the
+//! matching Clippy lint in `#[allow(..)]` / `#[expect(..)]` on the function or
+//! its `impl` / `trait` block, or by an `accept` entry in `Cargo.toml` (see
+//! [`Config`]). Accepted measures do not count for the score or `--gate`, but
+//! are listed, and the score counting them is shown next to it.
 
-use rv_ir::{
-    Body, ExitKind, FileId, FnId, FrameRole, Function, NodeId, NodeKind, Project, StmtKind,
-    StructKind,
-};
+use rv_ir::{Body, FileId, FnId, Function, Project};
 
 use crate::CallGraph;
 
+mod config;
 mod cycles;
+mod json;
 mod markdown;
+mod measures;
 
+pub use config::{AcceptRule, Config};
 pub use cycles::{Cycle, CycleLink};
+pub use json::maintainability_json;
 pub use markdown::maintainability_report;
-
-/// Where a value stands against its [`Limit`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Level {
-    Ok,
-    OverTarget,
-    OverLimit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limit {
-    /// Values up to this are fine.
-    pub target: u32,
-    /// Values above this should be fixed.
-    pub max: u32,
-}
-
-impl Limit {
-    pub fn level(self, value: u32) -> Level {
-        if value > self.max {
-            Level::OverLimit
-        } else if value > self.target {
-            Level::OverTarget
-        } else {
-            Level::Ok
-        }
-    }
-}
-
-/// What is measured on a function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Measure {
-    Lines,
-    Complexity,
-    Nesting,
-    Params,
-}
-
-impl Measure {
-    pub const ALL: [Measure; 4] = [
-        Measure::Lines,
-        Measure::Complexity,
-        Measure::Nesting,
-        Measure::Params,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Measure::Lines => "lines",
-            Measure::Complexity => "complexity",
-            Measure::Nesting => "nesting",
-            Measure::Params => "parameters",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    /// Lines of a function body.
-    pub fn_lines: Limit,
-    /// See [`complexity`].
-    pub complexity: Limit,
-    /// See [`nesting`].
-    pub nesting: Limit,
-    /// Parameters without `self`.
-    pub params: Limit,
-    /// Lines of a source file without its test-only items.
-    pub file_lines: Limit,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Limits {
-            fn_lines: Limit {
-                target: 60,
-                max: 120,
-            },
-            complexity: Limit {
-                target: 15,
-                max: 30,
-            },
-            nesting: Limit { target: 4, max: 6 },
-            params: Limit { target: 5, max: 7 },
-            file_lines: Limit {
-                target: 500,
-                max: 1000,
-            },
-        }
-    }
-}
-
-impl Limits {
-    pub fn of(&self, measure: Measure) -> Limit {
-        match measure {
-            Measure::Lines => self.fn_lines,
-            Measure::Complexity => self.complexity,
-            Measure::Nesting => self.nesting,
-            Measure::Params => self.params,
-        }
-    }
-}
+pub use measures::{Level, Limit, Limits, Measure, Measures, complexity, nesting};
 
 /// The measures of one function with a body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,17 +42,46 @@ pub struct FnMeasures {
     pub complexity: u32,
     pub nesting: u32,
     pub params: u32,
+    /// Accepted by an allowed Clippy lint on the function or its block.
+    pub accepted_by_lint: Measures,
+    /// Accepted by an `accept` entry of the configuration.
+    pub accepted_by_config: Measures,
 }
 
 impl FnMeasures {
-    fn new(f: FnId, func: &Function, body: &Body) -> Self {
+    fn new(f: FnId, func: &Function, body: &Body, config: &Config) -> Self {
+        let mut by_lint = Measures::default();
+        for m in Measure::ALL {
+            if func.allowed_lints.iter().any(|l| l == m.lint()) {
+                by_lint.insert(m);
+            }
+        }
         FnMeasures {
             f,
             lines: func.body_span.as_ref().unwrap_or(&func.span).line_count(),
             complexity: complexity(body),
             nesting: nesting(body),
             params: func.sig.params.iter().filter(|p| p.pat != "self").count() as u32,
+            accepted_by_lint: by_lint,
+            accepted_by_config: config.accepted(&func.qual_path),
         }
+    }
+
+    /// Measures accepted either way.
+    pub fn accepted(&self) -> Measures {
+        self.accepted_by_lint.union(self.accepted_by_config)
+    }
+
+    /// Accepted measures that are over their target, i.e. findings that
+    /// accepting removed.
+    pub fn accepted_findings(&self, limits: &Limits) -> Measures {
+        let mut found = Measures::default();
+        for m in self.accepted().iter() {
+            if limits.of(m).level(self.value(m)) != Level::Ok {
+                found.insert(m);
+            }
+        }
+        found
     }
 
     pub fn value(&self, measure: Measure) -> u32 {
@@ -156,8 +93,19 @@ impl FnMeasures {
         }
     }
 
-    /// The worst level of its measures.
+    /// The worst level of its measures that are not accepted.
     pub fn level(&self, limits: &Limits) -> Level {
+        let accepted = self.accepted();
+        Measure::ALL
+            .iter()
+            .filter(|&&m| !accepted.contains(m))
+            .map(|&m| limits.of(m).level(self.value(m)))
+            .max()
+            .unwrap_or(Level::Ok)
+    }
+
+    /// The worst level of all its measures, accepted ones included.
+    pub fn level_counting_accepted(&self, limits: &Limits) -> Level {
         Measure::ALL
             .iter()
             .map(|&m| limits.of(m).level(self.value(m)))
@@ -165,10 +113,13 @@ impl FnMeasures {
             .unwrap_or(Level::Ok)
     }
 
-    /// How far the worst measure is over its limit (1.0 = at the limit).
+    /// How far the worst measure that is not accepted is over its limit
+    /// (1.0 = at the limit).
     pub fn excess(&self, limits: &Limits) -> f32 {
+        let accepted = self.accepted();
         Measure::ALL
             .iter()
+            .filter(|&&m| !accepted.contains(m))
             .map(|&m| self.value(m) as f32 / limits.of(m).max.max(1) as f32)
             .fold(0.0, f32::max)
     }
@@ -219,6 +170,14 @@ impl Shares {
             total => ((self.ok * 2 + self.over_target) * 50 / total) as u32,
         }
     }
+
+    /// [`Shares::score`] without rounding.
+    pub fn exact_score(&self) -> f64 {
+        match self.total() {
+            0 => 100.0,
+            total => (self.ok * 2 + self.over_target) as f64 * 50.0 / total as f64,
+        }
+    }
 }
 
 /// 0–100 each; `total` weighs functions 60 %, files 20 % and modules 20 %.
@@ -228,6 +187,15 @@ pub struct Score {
     pub files: u32,
     pub modules: u32,
     pub total: u32,
+}
+
+/// [`Score`] without rounding, for comparing runs and versions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExactScore {
+    pub functions: f64,
+    pub files: f64,
+    pub modules: f64,
+    pub total: f64,
 }
 
 impl Score {
@@ -247,6 +215,8 @@ impl Score {
 #[derive(Clone, Debug)]
 pub struct Maintainability {
     pub limits: Limits,
+    /// The settings from `Cargo.toml` as they were understood.
+    pub config: Config,
     /// Functions with a body, worst first.
     pub functions: Vec<FnMeasures>,
     /// Files with analyzed modules, longest first.
@@ -262,18 +232,31 @@ pub struct Maintainability {
 }
 
 impl Maintainability {
+    /// With the limits and accepted findings of the project's configuration.
     pub fn new(project: &Project, calls: &CallGraph) -> Self {
-        Self::with_limits(project, calls, Limits::default())
+        let config = Config::new(&project.maintainability);
+        let limits = config.limits(Limits::default());
+        Self::with_config(project, calls, limits, config)
     }
 
+    /// With `limits` and without configuration (attributes still count).
     pub fn with_limits(project: &Project, calls: &CallGraph, limits: Limits) -> Self {
+        Self::with_config(project, calls, limits, Config::default())
+    }
+
+    pub fn with_config(
+        project: &Project,
+        calls: &CallGraph,
+        limits: Limits,
+        config: Config,
+    ) -> Self {
         let mut functions: Vec<FnMeasures> = project
             .functions
             .iter()
             .enumerate()
             .filter_map(|(i, func)| {
                 let body = func.body.as_ref()?;
-                Some(FnMeasures::new(FnId(i as u32), func, body))
+                Some(FnMeasures::new(FnId(i as u32), func, body, &config))
             })
             .collect();
         functions.sort_by(|a, b| {
@@ -284,6 +267,7 @@ impl Maintainability {
         let found = cycles::find(project, calls);
         Maintainability {
             limits,
+            config,
             functions,
             files: files(project),
             cycles: found.cycles,
@@ -313,6 +297,26 @@ impl Maintainability {
         shares
     }
 
+    /// Function lines by level, accepted measures counted as well.
+    pub fn fn_shares_counting_accepted(&self) -> Shares {
+        let mut shares = Shares::default();
+        for f in &self.functions {
+            shares.add(f.level_counting_accepted(&self.limits), f.lines);
+        }
+        shares
+    }
+
+    /// Functions with accepted measures over their target, worst first.
+    pub fn accepted(&self) -> Vec<&FnMeasures> {
+        let mut found: Vec<&FnMeasures> = self
+            .functions
+            .iter()
+            .filter(|f| !f.accepted_findings(&self.limits).is_empty())
+            .collect();
+        found.sort_by_key(|f| std::cmp::Reverse(f.level_counting_accepted(&self.limits)));
+        found
+    }
+
     /// File lines by level.
     pub fn file_shares(&self) -> Shares {
         let mut shares = Shares::default();
@@ -328,12 +332,51 @@ impl Maintainability {
     }
 
     pub fn score(&self) -> Score {
-        let functions = self.fn_shares().score();
-        let files = self.file_shares().score();
+        Self::rounded(
+            self.fn_shares().score(),
+            self.file_shares().score(),
+            self.module_score(),
+        )
+    }
+
+    /// The score with accepted measures counted as if they were not accepted.
+    pub fn score_counting_accepted(&self) -> Score {
+        Self::rounded(
+            self.fn_shares_counting_accepted().score(),
+            self.file_shares().score(),
+            self.module_score(),
+        )
+    }
+
+    /// The score without rounding; `counting_accepted` as in
+    /// [`Maintainability::score_counting_accepted`].
+    pub fn exact_score(&self, counting_accepted: bool) -> ExactScore {
+        let fns = match counting_accepted {
+            true => self.fn_shares_counting_accepted(),
+            false => self.fn_shares(),
+        };
+        let functions = fns.exact_score();
+        let files = self.file_shares().exact_score();
         let modules = match self.modules {
+            0 => 100.0,
+            n => 100.0 * n.saturating_sub(self.modules_in_cycles()) as f64 / n as f64,
+        };
+        ExactScore {
+            functions,
+            files,
+            modules,
+            total: (functions * 60.0 + files * 20.0 + modules * 20.0) / 100.0,
+        }
+    }
+
+    fn module_score(&self) -> u32 {
+        match self.modules {
             0 => 100,
             n => (100 * n.saturating_sub(self.modules_in_cycles()) / n) as u32,
-        };
+        }
+    }
+
+    fn rounded(functions: u32, files: u32, modules: u32) -> Score {
         Score {
             functions,
             files,
@@ -373,85 +416,4 @@ fn files(project: &Project) -> Vec<FileMeasures> {
         .collect();
     files.sort_by_key(|f| (std::cmp::Reverse(f.lines), f.file));
     files
-}
-
-/// Nesting depth of structures in a body: loops, branches, closures and
-/// blocks inside each other (the function itself is 0).
-pub fn nesting(body: &Body) -> u32 {
-    fn below(body: &Body, id: NodeId, depth: u32) -> u32 {
-        let node = body.node(id);
-        let own = match node.kind {
-            NodeKind::Structure { .. } if id != body.root => depth + 1,
-            _ => depth,
-        };
-        node.children
-            .iter()
-            .map(|&c| below(body, c, own))
-            .max()
-            .unwrap_or(0)
-            .max(own)
-    }
-    below(body, body.root, 0)
-}
-
-/// Branching complexity in the spirit of "cognitive complexity": every loop,
-/// `if` and `match` counts 1 plus its nesting level; every further
-/// `else if` / `else`, every `let … else` and every labeled `break` /
-/// `continue` (as a statement or as the value of a branch) counts 1.
-/// Closures and `async` blocks only deepen the nesting, other blocks do not
-/// even do that. A flat sequence of statements is 0, however long.
-///
-/// Only what the body shows as structures is seen: a closure whose body is
-/// neither a block nor a branch or loop is part of its statement, and so is
-/// a macro call unless its arguments are known to be expressions. The
-/// README describes these rules for users; keep it in step.
-pub fn complexity(body: &Body) -> u32 {
-    fn below(body: &Body, id: NodeId, level: u32) -> u32 {
-        let node = body.node(id);
-        let (own, inner) = match &node.kind {
-            NodeKind::Structure { kind, .. } => structure_cost(body, id, kind, level),
-            NodeKind::Stmt {
-                kind:
-                    StmtKind::Exit(
-                        ExitKind::Break { label: Some(_) } | ExitKind::Continue { label: Some(_) },
-                    ),
-            } => (1, level),
-            NodeKind::Stmt { .. } | NodeKind::Frame { .. } => (0, level),
-        };
-        own + node
-            .children
-            .iter()
-            .map(|&c| below(body, c, inner))
-            .sum::<u32>()
-    }
-    below(body, body.root, 0)
-}
-
-/// (cost of the structure itself, nesting level of what is inside it)
-fn structure_cost(body: &Body, id: NodeId, kind: &StructKind, level: u32) -> (u32, u32) {
-    match kind {
-        StructKind::Function | StructKind::Block { .. } | StructKind::Unsafe => (0, level),
-        StructKind::Closure { .. } | StructKind::Async { .. } => (0, level + 1),
-        StructKind::LetElse => (1, level + 1),
-        StructKind::Loop { .. }
-        | StructKind::While { .. }
-        | StructKind::For { .. }
-        | StructKind::Match => (1 + level, level + 1),
-        StructKind::If => {
-            let branches = body
-                .node(id)
-                .children
-                .iter()
-                .filter(|&&c| {
-                    matches!(
-                        body.node(c).kind,
-                        NodeKind::Frame {
-                            role: FrameRole::Case { .. } | FrameRole::Else
-                        }
-                    )
-                })
-                .count() as u32;
-            (level + branches.max(1), level + 1)
-        }
-    }
 }

@@ -57,6 +57,23 @@ pub struct Project {
     pub type_aliases: std::collections::HashMap<String, String>,
     /// Named fields of the project's structs: struct name -> (field, type as written).
     pub struct_fields: std::collections::HashMap<String, Vec<(String, String)>>,
+    /// Settings for the maintainability measure from the project's `Cargo.toml`.
+    pub maintainability: MaintainabilityConfig,
+}
+
+/// `[package.metadata.rustview.maintainability]` and
+/// `[workspace.metadata.rustview.maintainability]` of the opened `Cargo.toml`,
+/// as written; the analysis interprets and checks them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaintainabilityConfig {
+    /// The manifest the settings come from.
+    pub source: Option<PathBuf>,
+    /// `[...limits]`: measure name -> (target, limit).
+    pub limits: Vec<(String, u32, u32)>,
+    /// `accept = ["module::function: parameters", ...]`.
+    pub accept: Vec<String>,
+    /// Entries that could not be read (wrong type, missing value).
+    pub problems: Vec<String>,
 }
 
 impl Project {
@@ -217,6 +234,9 @@ pub struct Function {
     pub body_span: Option<Span>,
     /// Structure of the body; `None` without body.
     pub body: Option<Body>,
+    /// Lints named in `#[allow(..)]` / `#[expect(..)]` on the function or on
+    /// its `impl` or `trait` block, e.g. `clippy::too_many_arguments`.
+    pub allowed_lints: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -371,3 +371,135 @@ fn clean_code_scores_full() {
     assert_eq!(maintainability.score().grade(), 'A');
     assert!(maintainability_report(&p, &maintainability).contains("None: no group"));
 }
+
+/// Eight parameters (target 5, limit 7) in a short function.
+const MANY: &str = "a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8";
+
+fn measures_of(p: &rv_ir::Project) -> Maintainability {
+    Maintainability::new(p, &CallGraph::new(p))
+}
+
+#[test]
+fn an_allowed_clippy_lint_accepts_its_measure() {
+    let p = rv_syn::load_str(&format!(
+        "#[allow(clippy::too_many_arguments)]
+         fn fixed({MANY}) {{}}
+         #[expect(clippy::too_many_arguments, reason = \"given by the interface\")]
+         fn expected({MANY}) {{}}
+         #[allow(dead_code, clippy::too_many_lines)]
+         fn other_lint({MANY}) {{}}
+         struct S;
+         #[allow(clippy::too_many_arguments)]
+         impl S {{ fn method(&self, {MANY}) {{}} }}"
+    ));
+    let m = measures_of(&p);
+    let level = |name: &str| {
+        let f = m
+            .functions
+            .iter()
+            .find(|f| p.function(f.f).name == name)
+            .unwrap();
+        (m.fn_level(f), f.level_counting_accepted(&m.limits))
+    };
+    assert_eq!(level("fixed"), (Level::Ok, Level::OverLimit));
+    assert_eq!(level("expected"), (Level::Ok, Level::OverLimit));
+    assert_eq!(level("method"), (Level::Ok, Level::OverLimit));
+    // Allowing another lint accepts nothing about the parameters.
+    assert_eq!(level("other_lint"), (Level::OverLimit, Level::OverLimit));
+    assert_eq!(m.violations(), 1);
+    assert_eq!(m.accepted().len(), 3);
+    assert!(m.score().total > m.score_counting_accepted().total);
+
+    let text = maintainability_report(&p, &m);
+    assert!(text.contains("### Accepted (3)"), "{text}");
+    assert!(text.contains("`clippy::too_many_arguments`"), "{text}");
+    assert!(text.contains("counting them, the score is"), "{text}");
+}
+
+#[test]
+fn accept_entries_match_the_end_of_the_path() {
+    let mut p = rv_syn::load_str(&format!(
+        "mod grid {{ pub fn step({MANY}) {{}} pub fn flux({MANY}) {{}} }}
+         mod io {{ pub fn step({MANY}) {{}} }}"
+    ));
+    p.maintainability = rv_syn::maintainability_config_str(
+        "[package.metadata.rustview.maintainability]
+         accept = [\"grid::step: parameters\", \"io::*: parameters, lines\", \"nowhere: lines\", \"grid::flux: colour\"]",
+    );
+    let m = measures_of(&p);
+    let accepted: Vec<&str> = m
+        .accepted()
+        .iter()
+        .map(|f| p.function(f.f).qual_path.as_str())
+        .collect();
+    assert_eq!(accepted.len(), 2, "{accepted:?}");
+    assert!(
+        accepted
+            .iter()
+            .all(|a| a.ends_with("grid::step") || a.ends_with("io::step"))
+    );
+    // `grid::flux` stays a finding: its entry names an unknown measure.
+    assert_eq!(m.violations(), 1);
+    let text = maintainability_report(&p, &m);
+    assert!(text.contains("accept `grid::step: parameters`"), "{text}");
+    assert!(text.contains("## Configuration"), "{text}");
+    assert!(text.contains("unknown measure `colour`"), "{text}");
+    assert!(
+        text.contains("accept `nowhere: lines` names no function"),
+        "{text}"
+    );
+}
+
+#[test]
+fn limits_from_the_configuration() {
+    let mut p = rv_syn::load_str("fn f(a: u8, b: u8, c: u8) {}");
+    p.maintainability = rv_syn::maintainability_config_str(
+        "[workspace.metadata.rustview.maintainability]
+         limits = { parameters = { target = 1, limit = 2 }, file_lines = { target = 1, limit = 1 } }
+         [package.metadata.rustview.maintainability.limits]
+         parameters = { target = 2, limit = 4 }
+         colour = { target = 1, limit = 2 }
+         nesting = { target = 5, limit = 1 }",
+    );
+    let m = measures_of(&p);
+    // The package wins over the workspace; broken entries are reported.
+    assert_eq!(m.limits.params, Limit { target: 2, max: 4 });
+    assert_eq!(m.limits.file_lines, Limit { target: 1, max: 1 });
+    assert_eq!(m.limits.nesting, Limits::default().nesting);
+    assert_eq!(m.fn_level(&m.functions[0]), Level::OverTarget);
+    assert_eq!(m.config.problems.len(), 2, "{:?}", m.config.problems);
+}
+
+#[test]
+fn json_has_every_function_with_its_measures() {
+    let p = rv_syn::load_str(&format!(
+        "fn small() {{}}
+         #[allow(clippy::too_many_arguments)]
+         fn fixed({MANY}) {{ if a > 0 {{ }} }}"
+    ));
+    let m = measures_of(&p);
+    let v: serde_json::Value =
+        serde_json::from_str(&rv_analysis::maintainability_json(&p, &m)).unwrap();
+    assert_eq!(v["format"], 1);
+    assert_eq!(v["limits"]["parameters"]["limit"], 7);
+    let fns = v["functions"].as_array().unwrap();
+    assert_eq!(fns.len(), 2);
+    let fixed = fns
+        .iter()
+        .find(|f| f["path"].as_str().unwrap().ends_with("fixed"))
+        .unwrap();
+    assert_eq!(fixed["parameters"], 8);
+    assert_eq!(fixed["complexity"], 1);
+    assert_eq!(fixed["level"], "ok");
+    assert_eq!(fixed["level_counting_accepted"], "over_limit");
+    assert_eq!(fixed["accepted_by_lint"][0], "parameters");
+    let exact = v["score"]["exact"]["total"].as_f64().unwrap();
+    assert_eq!(v["score"]["total"], m.score().total);
+    assert!((exact - m.exact_score(false).total).abs() < 1e-9);
+    assert!(
+        v["score_counting_accepted"]["exact"]["total"]
+            .as_f64()
+            .unwrap()
+            < exact
+    );
+}

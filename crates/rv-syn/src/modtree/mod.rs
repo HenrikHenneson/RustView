@@ -17,7 +17,7 @@ use crate::source::{Parsed, Source, is_skipped_dir, parse, read_lossy};
 mod attrs;
 mod functions;
 
-use attrs::{count_tests, is_cfg_test, is_shown, path_attr, test_lines};
+use attrs::{allowed_lints, count_tests, is_cfg_test, is_shown, path_attr, test_lines, with_lints};
 use functions::{FnItem, impl_owner};
 
 pub(crate) fn build(
@@ -305,11 +305,12 @@ impl Builder {
             return;
         }
         let owner = impl_owner(src.parsed, imp);
+        let outer = allowed_lints(&imp.attrs);
         for ii in &imp.items {
             if let syn::ImplItem::Fn(f) = ii
                 && is_shown(&f.attrs, tests)
             {
-                self.function(src, m, owner.clone(), FnItem::of_impl(f));
+                self.function(src, m, owner.clone(), FnItem::of_impl(f, &outer));
             }
         }
     }
@@ -322,6 +323,7 @@ impl Builder {
         let owner = FnOwner::Trait {
             name: t.ident.to_string(),
         };
+        let outer = allowed_lints(&t.attrs);
         for ti in &t.items {
             if let syn::TraitItem::Fn(f) = ti
                 && let Some(block) = &f.default
@@ -331,6 +333,7 @@ impl Builder {
                     sig: &f.sig,
                     block,
                     span: f.span(),
+                    allowed_lints: with_lints(&outer, &f.attrs),
                 };
                 self.function(src, m, owner.clone(), item);
             }
