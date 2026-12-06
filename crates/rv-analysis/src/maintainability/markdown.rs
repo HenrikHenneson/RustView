@@ -23,8 +23,10 @@ pub fn maintainability_report(project: &Project, maintainability: &Maintainabili
     w.header();
     w.limits();
     w.functions();
+    w.accepted();
     w.files();
     w.cycles();
+    w.config();
     w.out
 }
 
@@ -62,6 +64,19 @@ impl Writer<'_> {
             plural(self.maintainability.violations()),
         ));
         self.line("");
+        let accepted = self.maintainability.accepted();
+        if !accepted.is_empty() {
+            let counting = self.maintainability.score_counting_accepted();
+            self.line(format!(
+                "Accepted findings of {} function{} are left out (see *Accepted*); \
+                 counting them, the score is {} (grade {}).",
+                accepted.len(),
+                plural(accepted.len()),
+                counting.total,
+                counting.grade(),
+            ));
+            self.line("");
+        }
         self.line(
             "The score is the share of code within the targets below: code between \
              target and limit counts half, code over a limit not at all. Functions \
@@ -90,6 +105,84 @@ impl Writer<'_> {
         }
         self.line("| modules calling each other in a cycle | 0 | 0 |");
         self.line("");
+        let config = &self.maintainability.config;
+        if !config.limits.is_empty() {
+            let keys: Vec<String> = config
+                .limits
+                .iter()
+                .map(|(k, _)| format!("`{k}`"))
+                .collect();
+            let from = config
+                .source
+                .as_ref()
+                .map(|p| self.loc.path(p))
+                .unwrap_or_else(|| "the configuration".into());
+            self.line(format!("Limits of {} from {from}.", keys.join(", ")));
+            self.line("");
+        }
+    }
+
+    /// Functions whose measures over a target are accepted, and by what.
+    fn accepted(&mut self) {
+        let h = self.maintainability;
+        let found = h.accepted();
+        if found.is_empty() {
+            return;
+        }
+        self.line(format!("### Accepted ({})", found.len()));
+        self.line("");
+        self.line(
+            "Over a target, but marked as deliberate: by the matching Clippy lint in \
+             `#[allow(..)]` / `#[expect(..)]` on the function or its block, or by an \
+             `accept` entry in Cargo.toml. Not counted in the score or by `--gate`.",
+        );
+        self.line("");
+        for f in found.iter().take(MAX_LIST) {
+            let mut text = self.function_with(f, true);
+            let mut by = Vec::new();
+            for m in f.accepted_findings(&h.limits).iter() {
+                if f.accepted_by_lint.contains(m) {
+                    by.push(format!("`{}`", m.lint()));
+                } else if let Some(rule) = h.config.accept.iter().find(|r| {
+                    r.measures.contains(m) && r.matches(&self.loc.project.function(f.f).qual_path)
+                }) {
+                    by.push(format!("accept `{}`", rule.text));
+                }
+            }
+            by.dedup();
+            let _ = write!(text, " — {}", by.join(", "));
+            self.line(text);
+        }
+        self.more(found.len());
+        self.line("");
+    }
+
+    /// Problems with the configuration and `accept` entries that name no function.
+    fn config(&mut self) {
+        let h = self.maintainability;
+        let unused: Vec<&str> = h
+            .config
+            .accept
+            .iter()
+            .filter(|r| {
+                !h.functions
+                    .iter()
+                    .any(|f| r.matches(&self.loc.project.function(f.f).qual_path))
+            })
+            .map(|r| r.text.as_str())
+            .collect();
+        if h.config.problems.is_empty() && unused.is_empty() {
+            return;
+        }
+        self.line("");
+        self.line("## Configuration");
+        self.line("");
+        for p in &h.config.problems {
+            self.line(format!("- left out: {p}"));
+        }
+        for u in unused {
+            self.line(format!("- accept `{u}` names no function"));
+        }
     }
 
     fn shares(&mut self, what: &str, count: usize, shares: Shares) {
@@ -133,14 +226,21 @@ impl Writer<'_> {
     }
 
     /// One function with its measures; what is over a limit is bold, what
-    /// is within the target is left out.
+    /// is within the target is left out, and so are accepted measures.
     fn function(&self, f: &FnMeasures) -> String {
+        self.function_with(f, false)
+    }
+
+    /// As [`Writer::function`]; with `accepted` the accepted measures are shown.
+    fn function_with(&self, f: &FnMeasures, accepted: bool) -> String {
         let mut text = format!("- {}:", self.loc.func(f.f));
         let mut first = true;
         for m in Measure::ALL {
             let value = f.value(m);
             let level = self.maintainability.limits.of(m).level(value);
-            if level == Level::Ok && m != Measure::Lines {
+            if (level == Level::Ok || (!accepted && f.accepted().contains(m)))
+                && m != Measure::Lines
+            {
                 continue;
             }
             let sep = if std::mem::replace(&mut first, false) {

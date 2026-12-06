@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use rv_ir::TargetKind;
+use rv_ir::{MaintainabilityConfig, TargetKind};
 use toml::{Table, Value};
 
 use crate::cargo::{PackageSpec, TargetSpec};
@@ -231,6 +231,79 @@ impl Targets<'_> {
             } else if path.extension().is_some_and(|e| e == "rs") {
                 self.add(&name, kind, path);
             }
+        }
+    }
+}
+
+/// `[package.metadata.rustview.maintainability]` and
+/// `[workspace.metadata.rustview.maintainability]` of `manifest`; where both
+/// set something, the package wins for limits and both lists of accepted
+/// findings count. A manifest without either table gives the default.
+pub(crate) fn maintainability_config(manifest: &Path) -> MaintainabilityConfig {
+    let Ok(root) = read(manifest) else {
+        return MaintainabilityConfig::default();
+    };
+    maintainability_config_of(&root, manifest)
+}
+
+pub(crate) fn maintainability_config_of(root: &Table, manifest: &Path) -> MaintainabilityConfig {
+    let mut config = MaintainabilityConfig::default();
+    for section in ["workspace", "package"] {
+        let Some(table) = root
+            .get(section)
+            .and_then(|t| t.get("metadata"))
+            .and_then(|t| t.get("rustview"))
+            .and_then(|t| t.get("maintainability"))
+        else {
+            continue;
+        };
+        config.source = Some(manifest.to_path_buf());
+        let at = format!("[{section}.metadata.rustview.maintainability]");
+        let Some(table) = table.as_table() else {
+            config.problems.push(format!("{at} is not a table"));
+            continue;
+        };
+        for (key, value) in table {
+            match (key.as_str(), value) {
+                ("accept", Value::Array(entries)) => accept_entries(&mut config, &at, entries),
+                ("limits", Value::Table(limits)) => limit_entries(&mut config, &at, limits),
+                _ => config
+                    .problems
+                    .push(format!("{at}: unknown or wrong-typed key `{key}`")),
+            }
+        }
+    }
+    config
+}
+
+/// The strings of `accept = [..]`.
+fn accept_entries(config: &mut MaintainabilityConfig, at: &str, entries: &[Value]) {
+    for e in entries {
+        match e.as_str() {
+            Some(s) => config.accept.push(s.to_string()),
+            None => config
+                .problems
+                .push(format!("{at} accept: {e} is not a string")),
+        }
+    }
+}
+
+/// `limits = { measure = { target = .., limit = .. }, .. }`; a later table
+/// (the package's) replaces what an earlier one (the workspace's) set.
+fn limit_entries(config: &mut MaintainabilityConfig, at: &str, limits: &Table) {
+    for (measure, v) in limits {
+        let target = v.get("target").and_then(Value::as_integer);
+        let limit = v.get("limit").and_then(Value::as_integer);
+        let valid = |t: i64, l: i64| 0 <= t && t <= l && l <= i64::from(u32::MAX);
+        match (target, limit) {
+            (Some(t), Some(l)) if valid(t, l) => {
+                config.limits.retain(|(m, _, _)| m != measure);
+                config.limits.push((measure.clone(), t as u32, l as u32));
+            }
+            _ => config.problems.push(format!(
+                "{at} limits.{measure}: needs `{{ target = .., limit = .. }}` \
+                 with 0 ≤ target ≤ limit"
+            )),
         }
     }
 }

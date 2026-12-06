@@ -3623,6 +3623,7 @@ version = "0.3.0"
 dependencies = [
  "rv-ir",
  "rv-syn",
+ "serde_json",
 ]
 
 [[package]]

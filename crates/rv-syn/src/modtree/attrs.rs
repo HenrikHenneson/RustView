@@ -1,10 +1,47 @@
-//! Attributes that decide how an item is treated: `#[path]`, `#[cfg(test)]`
-//! and `#[test]`; counting the tests in code that is not shown and the lines
+//! Attributes that decide how an item is treated: `#[path]`, `#[cfg(test)]`,
+//! `#[test]` and the lints a function allows; counting the tests in code that is not shown and the lines
 //! they take.
 
 use rv_ir::TestSummary;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
+
+/// Lints named in `#[allow(..)]` and `#[expect(..)]`, e.g.
+/// `clippy::too_many_arguments`; a `reason = ".."` is skipped.
+pub(super) fn allowed_lints(attrs: &[syn::Attribute]) -> Vec<String> {
+    let mut lints = Vec::new();
+    for a in attrs {
+        if !(a.path().is_ident("allow") || a.path().is_ident("expect")) {
+            continue;
+        }
+        let _ = a.parse_nested_meta(|meta| {
+            if meta.input.peek(syn::Token![=]) {
+                let _: syn::Expr = meta.value()?.parse()?;
+                return Ok(());
+            }
+            let path: Vec<String> = meta
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            lints.push(path.join("::"));
+            Ok(())
+        });
+    }
+    lints
+}
+
+/// `outer` followed by the lints of `attrs` that are not in it yet.
+pub(super) fn with_lints(outer: &[String], attrs: &[syn::Attribute]) -> Vec<String> {
+    let mut lints = outer.to_vec();
+    for l in allowed_lints(attrs) {
+        if !lints.contains(&l) {
+            lints.push(l);
+        }
+    }
+    lints
+}
 
 /// The file named by `#[path = "..."]`.
 pub(super) fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {

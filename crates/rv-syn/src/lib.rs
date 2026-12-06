@@ -27,6 +27,10 @@ pub fn load(path: &Path) -> Result<Project> {
     let (specs, diagnostics) = cargo::discover(&path)?;
     let mut project = modtree::build(&path, &specs, None);
     project.diagnostics.splice(0..0, diagnostics);
+    let manifest = path.join("Cargo.toml");
+    if manifest.is_file() {
+        project.maintainability = manifest::maintainability_config(&manifest);
+    }
     // proc-macro2 keeps a thread-local map of every parsed file for span
     // lookups. All spans have been converted to rv-ir spans by now.
     proc_macro2::extra::invalidate_current_thread_spans();
@@ -44,6 +48,17 @@ pub fn load_specs(root: &Path, specs: &[PackageSpec]) -> Project {
     let project = modtree::build(root, specs, None);
     proc_macro2::extra::invalidate_current_thread_spans();
     project
+}
+
+/// The maintainability settings in the `Cargo.toml` text `manifest` (for tests).
+pub fn maintainability_config_str(manifest: &str) -> rv_ir::MaintainabilityConfig {
+    match manifest.parse::<toml::Table>() {
+        Ok(table) => manifest::maintainability_config_of(&table, Path::new("Cargo.toml")),
+        Err(e) => rv_ir::MaintainabilityConfig {
+            problems: vec![format!("Cargo.toml: {e}")],
+            ..Default::default()
+        },
+    }
 }
 
 /// Treat `text` as a single-file crate (for tests and snippets).

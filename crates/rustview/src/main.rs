@@ -65,6 +65,22 @@ struct Cli {
     /// limit or modules call each other in a cycle (for CI).
     #[arg(long, requires = "maintainability")]
     gate: bool,
+
+    /// With `--maintainability`: `markdown` (default) or `json` (every function and
+    /// file with its measures, the limits and the unrounded score, for tools and CI).
+    #[arg(
+        long,
+        value_enum,
+        requires = "maintainability",
+        default_value = "markdown"
+    )]
+    format: Format,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Format {
+    Markdown,
+    Json,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -101,7 +117,7 @@ fn main() -> anyhow::Result<()> {
         return write_text(out, &rv_analysis::report(&project));
     }
     if let Some(out) = &cli.maintainability {
-        return maintainability(&project_path(), out, cli.gate);
+        return maintainability(&project_path(), out, cli.gate, cli.format);
     }
     if let Some(dir) = &cli.export {
         for file in rv_gui::export_all(&project_path(), dir, cli.select.as_deref())? {
@@ -127,14 +143,15 @@ fn main() -> anyhow::Result<()> {
 
 /// `--maintainability`: writes the maintainability report; with `gate`, findings over a limit
 /// end the process with status 1.
-fn maintainability(path: &Path, out: &Path, gate: bool) -> anyhow::Result<()> {
+fn maintainability(path: &Path, out: &Path, gate: bool, format: Format) -> anyhow::Result<()> {
     let project = rv_syn::load(path)?;
     let calls = rv_analysis::CallGraph::new(&project);
     let maintainability = rv_analysis::Maintainability::new(&project, &calls);
-    write_text(
-        out,
-        &rv_analysis::maintainability_report(&project, &maintainability),
-    )?;
+    let text = match format {
+        Format::Markdown => rv_analysis::maintainability_report(&project, &maintainability),
+        Format::Json => rv_analysis::maintainability_json(&project, &maintainability),
+    };
+    write_text(out, &text)?;
     let violations = maintainability.violations();
     if gate && violations > 0 {
         eprintln!("maintainability: {violations} finding(s) over a limit");
