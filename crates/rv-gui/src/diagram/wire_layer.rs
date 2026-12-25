@@ -51,7 +51,7 @@ pub(super) fn paint(
 fn hidden_wires_hint(canvas: &Canvas, data_wires: usize) {
     let (painter, style) = (&canvas.painter, &canvas.style);
     let hint = format!(
-        "{data_wires} data wires · select or hover a node to see its wires (wires: all shows everything)"
+        "{data_wires} data wires · select or hover a node to see its wires (ribbon: Data wires, All)"
     );
     let galley = painter.layout_no_wrap(hint, FontId::proportional(HINT_SIZE), style.weak);
     let pos = canvas.rect.left_bottom() + vec2(8.0, -8.0 - galley.size().y);

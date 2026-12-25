@@ -1,0 +1,18 @@
+[package]
+name = "werkbank"
+version = "0.1.0"
+# Copied from FEMWorkbenchRS (2026-12-24), see README.md; kept at the edition
+# it was written for.
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Ribbon, model tree and command list for egui applications"
+
+[dependencies]
+# Only egui itself, no eframe: the crate draws, the application owns the
+# window, the renderer and the event loop.
+egui.workspace = true
+
+[dev-dependencies]
+# Only for `examples/demo.rs`.
+eframe.workspace = true

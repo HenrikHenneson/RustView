@@ -1,47 +1,75 @@
-//! The panels with the views: function tree, code, and the tabs in the
+//! The panels with the views: sidebar, code, and the viewport in the
 //! middle. Each draws its view and applies what the user did there.
 
 use egui::Ui;
 
 use super::App;
+use super::views::CenterTab;
 use crate::callgraph_view::CallGraphAction;
 use crate::code_view::CodeAction;
 use crate::diagram::DiagramAction;
-use crate::report_view::{ReportAction, ReportKind};
+use crate::report_view::ReportAction;
 use crate::threads::ThreadsAction;
 use crate::tree::TreeAction;
 use crate::widgets::loading;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CenterTab {
-    Diagram,
-    Threads,
-    CallGraph,
-    Report,
-    Maintainability,
+/// Which panels are open around the viewport.
+pub(super) struct Panels {
+    pub(super) side: bool,
+    /// Below the tree.
+    pub(super) details: bool,
+    pub(super) code: bool,
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Panels {
+            side: true,
+            details: true,
+            code: true,
+        }
+    }
 }
 
 impl App {
-    /// Left panel: the function tree. Its action is applied after all
-    /// panels are drawn, see [`Self::apply_tree_action`].
-    pub(super) fn tree_panel(&mut self, ui: &mut Ui) -> TreeAction {
-        let mut action = TreeAction::None;
+    /// The sidebar: the tree and below it the details of the selection.
+    pub(super) fn side_panel(&mut self, ui: &mut Ui) {
+        let mut tree = TreeAction::None;
+        let mut details = None;
         // Panels remember the width their content used, so the content has
         // to claim the full width or the panel shrinks to fit it.
-        egui::Panel::left("tree_panel")
+        egui::Panel::left("side_panel")
             .resizable(true)
-            .default_size(340.0)
-            .min_size(180.0)
+            .default_size(320.0)
+            .min_size(200.0)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                match &self.project {
-                    Some(p) => action = self.tree.ui(ui, p, self.selected),
-                    None => {
-                        ui.spinner();
-                    }
+                let Some(project) = &self.project else {
+                    ui.spinner();
+                    return;
+                };
+                let analysis = self.analysis.as_deref();
+                if self.panels.details {
+                    egui::Panel::bottom("details_panel")
+                        .resizable(true)
+                        .default_size(ui.available_height() * 0.45)
+                        .min_size(80.0)
+                        .show(ui, |ui| {
+                            ui.set_min_height(ui.available_height());
+                            details = crate::details::ui(ui, project, analysis, self.selected);
+                        });
                 }
+                let limits = analysis.map(|a| &a.maintainability);
+                tree = self
+                    .tree
+                    .ui(ui, project, limits, self.generation, self.selected);
             });
-        action
+        self.apply_tree_action(tree);
+        match details {
+            Some(ReportAction::ShowFn(f)) => self.select(f),
+            Some(ReportAction::Goto(file, line)) => self.goto_line(file, line),
+            _ => {}
+        }
     }
 
     /// Right panel: the source code. Its action is applied after all panels
@@ -50,7 +78,7 @@ impl App {
         let mut action = CodeAction::None;
         egui::Panel::right("code_panel")
             .resizable(true)
-            .default_size(760.0)
+            .default_size(620.0)
             .min_size(300.0)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -61,8 +89,8 @@ impl App {
         action
     }
 
-    pub(super) fn apply_tree_action(&mut self, action: &TreeAction) {
-        match *action {
+    fn apply_tree_action(&mut self, action: TreeAction) {
+        match action {
             TreeAction::None => {}
             TreeAction::Select(f) => self.select(f),
             TreeAction::Open(f) => {
@@ -97,63 +125,45 @@ impl App {
         }
     }
 
-    /// Selections made outside the tree (e.g. after a reload) become visible in it.
-    pub(super) fn reveal_selection(&mut self, ctx: &egui::Context, tree_action: &TreeAction) {
-        if self.selected == self.revealed {
-            return;
-        }
-        if let (Some(p), Some(f)) = (&self.project, self.selected)
-            && !matches!(tree_action, TreeAction::Select(_) | TreeAction::Open(_))
-        {
-            self.tree.reveal(ctx, p, f);
-        }
-        self.revealed = self.selected;
-    }
-
-    /// The tabs in the middle and the view of the chosen one.
-    pub(super) fn center_panel(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.center, CenterTab::Diagram, "Function diagram");
-            ui.selectable_value(&mut self.center, CenterTab::Threads, "Threads")
-                .on_hover_text("All threads and tasks of the project");
-            ui.selectable_value(&mut self.center, CenterTab::CallGraph, "Call graph")
-                .on_hover_text("Calls between modules, with drill-down to functions");
-            ui.selectable_value(&mut self.center, CenterTab::Report, "Report")
-                .on_hover_text(
-                    "Threads, communication, modules and hot spots as text, with links to the code",
-                );
-            ui.selectable_value(
-                &mut self.center,
-                CenterTab::Maintainability,
-                "Maintainability",
-            )
-            .on_hover_text("Score and the functions, files and module cycles over their targets");
-        });
-        ui.separator();
+    /// The middle of the window: the chosen view, up to the edges.
+    pub(super) fn viewport(&mut self, ui: &mut Ui) {
         match self.center {
             CenterTab::Diagram => self.diagram_panel(ui),
             CenterTab::Threads => self.threads_panel(ui),
             CenterTab::CallGraph => self.callgraph_panel(ui),
-            CenterTab::Report => self.report_panel(ui, ReportKind::Report),
-            CenterTab::Maintainability => self.report_panel(ui, ReportKind::Maintainability),
+            CenterTab::Map => self.map_panel(ui),
+            text => {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .show(ui, |ui| self.report_panel(ui, text));
+            }
         }
     }
 
-    fn report_panel(&mut self, ui: &mut Ui, kind: ReportKind) {
-        let Some(project) = &self.project else {
+    fn report_panel(&mut self, ui: &mut Ui, tab: CenterTab) {
+        let generation = self.generation;
+        let Some((project, analysis)) = self.project.clone().zip(self.analysis.take()) else {
             loading(ui);
             return;
         };
-        let view = match kind {
-            ReportKind::Report => &mut self.report,
-            ReportKind::Maintainability => &mut self.maintainability,
-        };
-        match view.ui(ui, project, self.generation) {
+        let action = self.text_view(tab).ui(ui, &project, &analysis, generation);
+        self.analysis = Some(analysis);
+        match action {
             ReportAction::None => {}
-            ReportAction::Message(msg) => self.show_message(msg),
             ReportAction::ShowFn(f) => self.select(f),
-            // The report tab stays open, the code panel and diagram follow.
+            // The text stays open, the code panel and diagram follow.
             ReportAction::Goto(file, line) => self.goto_line(file, line),
+        }
+    }
+
+    fn map_panel(&mut self, ui: &mut Ui) {
+        let (Some(project), Some(analysis)) = (&self.project, &self.analysis) else {
+            loading(ui);
+            return;
+        };
+        let shown = self.code.file;
+        if let Some(file) = self.map.ui(ui, project, &analysis.insights, shown) {
+            self.code.show_file(project, file);
         }
     }
 
@@ -167,7 +177,7 @@ impl App {
             CallGraphAction::Message(msg) => self.show_message(msg),
             CallGraphAction::ShowFn(f) => {
                 self.select(f);
-                self.center = CenterTab::Diagram;
+                self.show_view(CenterTab::Diagram);
             }
         }
     }
@@ -182,7 +192,7 @@ impl App {
             ThreadsAction::Message(msg) => self.show_message(msg),
             ThreadsAction::ShowFn(f) => {
                 self.select(f);
-                self.center = CenterTab::Diagram;
+                self.show_view(CenterTab::Diagram);
             }
             ThreadsAction::ShowNode(f, node) => {
                 self.select(f);
@@ -193,7 +203,7 @@ impl App {
                         self.code.show_span(project, n.span.clone(), n.head.clone());
                     }
                 }
-                self.center = CenterTab::Diagram;
+                self.show_view(CenterTab::Diagram);
             }
         }
     }
@@ -206,7 +216,7 @@ impl App {
         let Some(f) = self.selected else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.3);
-                ui.heading("Select a function on the left");
+                ui.heading("Select a function in the sidebar");
                 ui.weak("Click: show diagram and source · Double click: open in editor");
             });
             return;

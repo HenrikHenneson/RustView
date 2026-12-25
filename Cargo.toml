@@ -14,6 +14,8 @@ rv-ir  = { path = "crates/rv-ir" }
 rv-analysis = { path = "crates/rv-analysis" }
 rv-syn = { path = "crates/rv-syn" }
 rv-gui = { path = "crates/rv-gui" }
+rv-git = { path = "crates/rv-git" }
+werkbank = { path = "crates/werkbank" }
 rv-layout = { path = "crates/rv-layout" }
 rv-mcp = { path = "crates/rv-mcp" }
 

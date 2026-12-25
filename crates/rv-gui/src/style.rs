@@ -26,3 +26,13 @@ pub mod light {
     pub const TEXT: Color32 = Color32::from_gray(40);
     pub const WEAK_TEXT: Color32 = Color32::from_gray(120);
 }
+
+/// Color of a measure by where it stands; always next to the value or a word.
+pub fn level_color(ui: &egui::Ui, level: rv_analysis::maintainability::Level) -> Color32 {
+    use rv_analysis::maintainability::Level;
+    match level {
+        Level::Ok => ui.visuals().weak_text_color(),
+        Level::OverTarget => Color32::from_rgb(0xfb, 0xb3, 0x15),
+        Level::OverLimit => Color32::from_rgb(0xdc, 0x3c, 0x3d),
+    }
+}

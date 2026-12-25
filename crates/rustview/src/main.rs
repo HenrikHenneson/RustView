@@ -5,7 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use clap::{Parser, Subcommand};
+use rv_analysis::maintainability::baseline::Baseline;
 
 #[derive(Parser)]
 #[command(version, about, args_conflicts_with_subcommands = true)]
@@ -39,9 +41,18 @@ struct Cli {
     #[arg(long)]
     expressions: bool,
 
-    /// Start with the Report or Maintainability tab.
+    /// Start with this view instead of the function diagram.
     #[arg(long, value_enum, value_name = "TAB")]
     tab: Option<Tab>,
+
+    /// Colors of the window (default: as last time, at first as the system).
+    #[arg(long, value_enum)]
+    theme: Option<Theme>,
+
+    /// Write a picture of the window to this PNG file once the project is
+    /// loaded and shown, and quit.
+    #[arg(long, value_name = "FILE")]
+    screenshot: Option<PathBuf>,
 
     /// Write SVG and PNG files of the overviews (and of the `--select`ed
     /// function) to this directory instead of opening a window.
@@ -66,14 +77,22 @@ struct Cli {
     #[arg(long, requires = "maintainability")]
     gate: bool,
 
-    /// With `--maintainability`: `markdown` (default) or `json` (every function and
-    /// file with its measures, the limits and the unrounded score, for tools and CI).
-    #[arg(
-        long,
-        value_enum,
-        requires = "maintainability",
-        default_value = "markdown"
-    )]
+    /// With `--maintainability`: compare with an earlier state, an output of
+    /// `--maintainability --format json`. `--gate` then only fails for findings
+    /// that are new or have grown since.
+    #[arg(long, requires = "maintainability", value_name = "FILE")]
+    baseline: Option<PathBuf>,
+
+    /// Write where work on the project is expensive or risky as Markdown to FILE
+    /// or, without FILE, to stdout: files that are complex and change often
+    /// (from the git history), files that change together, duplicated code,
+    /// panics and unsafe, hub modules, tests per package.
+    #[arg(long, num_args = 0..=1, default_missing_value = "-", value_name = "FILE", conflicts_with = "maintainability")]
+    insights: Option<PathBuf>,
+
+    /// With `--maintainability` or `--insights`: `markdown` (default) or `json`
+    /// (everything, for tools and CI).
+    #[arg(long, value_enum, default_value = "markdown")]
     format: Format,
 }
 
@@ -87,6 +106,14 @@ enum Format {
 enum Tab {
     Report,
     Maintainability,
+    Insights,
+    Map,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Theme {
+    Light,
+    Dark,
 }
 
 #[derive(Subcommand)]
@@ -117,7 +144,10 @@ fn main() -> anyhow::Result<()> {
         return write_text(out, &rv_analysis::report(&project));
     }
     if let Some(out) = &cli.maintainability {
-        return maintainability(&project_path(), out, cli.gate, cli.format);
+        return maintainability(&project_path(), out, &cli);
+    }
+    if let Some(out) = &cli.insights {
+        return insights(&project_path(), out, cli.format);
     }
     if let Some(dir) = &cli.export {
         for file in rv_gui::export_all(&project_path(), dir, cli.select.as_deref())? {
@@ -133,31 +163,69 @@ fn main() -> anyhow::Result<()> {
         threads: cli.threads,
         callgraph: cli.callgraph,
         expressions: cli.expressions,
+        dark: cli.theme.map(|t| matches!(t, Theme::Dark)),
+        screenshot: cli.screenshot,
         tab: cli.tab.map(|t| match t {
             Tab::Report => rv_gui::StartTab::Report,
             Tab::Maintainability => rv_gui::StartTab::Maintainability,
+            Tab::Insights => rv_gui::StartTab::Insights,
+            Tab::Map => rv_gui::StartTab::Map,
         }),
     })
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// `--maintainability`: writes the maintainability report; with `gate`, findings over a limit
-/// end the process with status 1.
-fn maintainability(path: &Path, out: &Path, gate: bool, format: Format) -> anyhow::Result<()> {
+/// `--maintainability`: writes the maintainability report; with `--gate`, findings
+/// over a limit (with `--baseline` only new or grown ones) end the process with
+/// status 1.
+fn maintainability(path: &Path, out: &Path, cli: &Cli) -> anyhow::Result<()> {
+    // Read first: `out` may be the same file.
+    let baseline = cli.baseline.as_deref().map(read_baseline).transpose()?;
     let project = rv_syn::load(path)?;
     let calls = rv_analysis::CallGraph::new(&project);
     let maintainability = rv_analysis::Maintainability::new(&project, &calls);
-    let text = match format {
-        Format::Markdown => rv_analysis::maintainability_report(&project, &maintainability),
+    let compared = baseline.map(|b| b.compare(&project, &maintainability));
+    let text = match cli.format {
+        Format::Markdown => {
+            let compared = compared.as_ref().map(|c| c.markdown()).unwrap_or_default();
+            rv_analysis::maintainability_report(&project, &maintainability) + &compared
+        }
         Format::Json => rv_analysis::maintainability_json(&project, &maintainability),
     };
     write_text(out, &text)?;
-    let violations = maintainability.violations();
-    if gate && violations > 0 {
-        eprintln!("maintainability: {violations} finding(s) over a limit");
+    let (violations, what) = match &compared {
+        Some(c) => (c.regressions.len(), "new or grown finding(s)"),
+        None => (maintainability.violations(), "finding(s)"),
+    };
+    if cli.gate && violations > 0 {
+        eprintln!("maintainability: {violations} {what} over a limit");
+        for r in compared.iter().flat_map(|c| &c.regressions) {
+            eprintln!("  {r}");
+        }
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn read_baseline(file: &Path) -> anyhow::Result<Baseline> {
+    let name = file.display();
+    let text = std::fs::read_to_string(file).with_context(|| format!("reading {name}"))?;
+    Baseline::parse(&text).map_err(|e| anyhow::anyhow!("baseline {name}: {e}"))
+}
+
+/// `--insights`: where work on the project is expensive or risky.
+fn insights(path: &Path, out: &Path, format: Format) -> anyhow::Result<()> {
+    let project = rv_syn::load(path)?;
+    let calls = rv_analysis::CallGraph::new(&project);
+    let history = rv_git::history(&project)
+        .inspect_err(|e| log::warn!("no git history: {e:#}"))
+        .ok();
+    let insights = rv_analysis::Insights::new(&project, &calls, history.as_ref());
+    let text = match format {
+        Format::Markdown => rv_analysis::insights_report(&project, &insights),
+        Format::Json => rv_analysis::insights_json(&project, &insights),
+    };
+    write_text(out, &text)
 }
 
 /// Writes to `out`, or to stdout for `-`.
@@ -175,7 +243,8 @@ fn write_text(out: &Path, text: &str) -> anyhow::Result<()> {
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-    // Fails harmlessly when there is no parent console (double click).
+    // SAFETY: takes no pointers and only changes which console this process
+    // uses. Fails harmlessly when there is no parent one (double click).
     unsafe {
         AttachConsole(ATTACH_PARENT_PROCESS);
     }

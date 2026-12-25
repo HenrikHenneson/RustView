@@ -2,11 +2,13 @@
 //! (re)loaded version, selecting functions and jumping to the editor.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use rv_ir::{FileId, FnId, Project};
 
 use super::App;
+use crate::loader::Loaded;
 use crate::lookup::{find_function, function_near, innermost_function_at};
 use crate::tree::TreeView;
 
@@ -22,9 +24,10 @@ impl App {
             .send_viewport_cmd(egui::ViewportCommand::Title(title));
         self.loader.open(path);
         self.project = None;
+        self.analysis = None;
+        self.show_start = false;
         self.load_error = None;
         self.selected = None;
-        self.revealed = None;
         self.tree = TreeView::default();
         self.diagram.reset();
         self.code.clear();
@@ -40,9 +43,16 @@ impl App {
 
     /// Takes over a project the loader has finished since the last frame.
     pub(super) fn poll_loader(&mut self) {
-        let Some(loaded) = self.loader.poll() else {
-            return;
-        };
+        let (loaded, analysis) = self.loader.poll();
+        if let Some(loaded) = loaded {
+            self.take_over(loaded);
+        }
+        if analysis.is_some() {
+            self.analysis = analysis;
+        }
+    }
+
+    fn take_over(&mut self, loaded: Loaded) {
         match loaded.result {
             Ok(project) => {
                 self.remember_recent(loaded.path);
@@ -55,7 +65,7 @@ impl App {
     }
 
     /// Replace the project, keeping the selection (by qualified path) if possible.
-    fn adopt(&mut self, project: Project) {
+    fn adopt(&mut self, project: Arc<Project>) {
         let old = self.project.take();
         let previous = old.as_ref().zip(self.selected).map(|(p, f)| {
             let func = p.function(f);
@@ -69,6 +79,7 @@ impl App {
 
         self.highlighter.clear();
         self.generation += 1;
+        self.analysis = None;
         let is_reload = old.is_some();
         self.selected = match (previous, self.initial_selection.take()) {
             (Some((path, line)), _) => function_near(&project, &path, line),

@@ -53,6 +53,7 @@ impl CallGraphView {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+        self.canvas = rect.size();
         if std::mem::take(&mut self.fit) {
             self.view = fit(layout.size, rect.size());
         }

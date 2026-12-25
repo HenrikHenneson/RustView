@@ -1,0 +1,12 @@
+[package]
+name = "rv-git"
+description = "Reads which files changed together from the git history of a project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rv-ir.workspace = true
+anyhow.workspace = true

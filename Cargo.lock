@@ -3610,7 +3610,9 @@ dependencies = [
  "anyhow",
  "clap",
  "env_logger",
+ "log",
  "rv-analysis",
+ "rv-git",
  "rv-gui",
  "rv-mcp",
  "rv-syn",
@@ -3627,6 +3629,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rv-git"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "rv-ir",
+]
+
+[[package]]
 name = "rv-gui"
 version = "0.3.0"
 dependencies = [
@@ -3639,10 +3649,12 @@ dependencies = [
  "resvg",
  "rfd",
  "rv-analysis",
+ "rv-git",
  "rv-ir",
  "rv-layout",
  "rv-syn",
  "syntect",
+ "werkbank",
 ]
 
 [[package]]
@@ -3666,6 +3678,7 @@ dependencies = [
  "log",
  "rmcp",
  "rv-analysis",
+ "rv-git",
  "rv-ir",
  "rv-syn",
  "serde",
@@ -4850,6 +4863,14 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "werkbank"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+]
 
 [[package]]
 name = "wgpu"

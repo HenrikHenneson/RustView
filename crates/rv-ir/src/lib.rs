@@ -11,12 +11,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod body;
+mod history;
 mod span;
 
 pub use body::{
     Body, CallKind, CallSite, Exit, ExitKind, ExprKind, ExprNode, ExprTree, FrameRole, Node,
     NodeId, NodeKind, StmtKind, StructKind, UseMode, VarDef, VarUse,
 };
+pub use history::{Commit, FileChange, History};
 pub use span::{LineCol, LineIndex, Span};
 
 macro_rules! id_type {

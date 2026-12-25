@@ -22,6 +22,7 @@ use rv_ir::{Body, FileId, FnId, Function, Project};
 
 use crate::CallGraph;
 
+pub mod baseline;
 mod config;
 mod cycles;
 mod json;
@@ -403,7 +404,7 @@ impl Maintainability {
 /// Files that hold analyzed modules, longest first. Test code does not
 /// count, wherever it is: neither an inline `#[cfg(test)] mod tests { .. }`
 /// nor the file of `#[cfg(test)] mod tests;`.
-fn files(project: &Project) -> Vec<FileMeasures> {
+pub(crate) fn files(project: &Project) -> Vec<FileMeasures> {
     let mut ids: Vec<FileId> = project.modules.iter().map(|m| m.file).collect();
     ids.sort();
     ids.dedup();

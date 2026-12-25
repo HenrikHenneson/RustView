@@ -9,11 +9,13 @@ repository.workspace = true
 
 [dependencies]
 rv-analysis.workspace = true
+rv-git.workspace = true
 rv-gui.workspace = true
 rv-syn.workspace = true
 rv-mcp.workspace = true
 anyhow.workspace = true
 env_logger.workspace = true
+log.workspace = true
 clap.workspace = true
 
 [target.'cfg(windows)'.dependencies]

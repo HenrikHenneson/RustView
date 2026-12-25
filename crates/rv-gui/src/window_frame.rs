@@ -1,7 +1,7 @@
-//! The window without the system title bar: the menu bar doubles as title
+//! The window without the system title bar: the tab row of the ribbon doubles as title
 //! bar (drag to move, double-click to maximize) with minimize, maximize and
 //! close buttons. On macOS the native "traffic light" buttons stay and the
-//! menu bar only moves under the transparent title bar.
+//! ribbon only moves under the transparent title bar.
 
 use egui::{Context, Sense, Ui, ViewportCommand, vec2};
 
@@ -23,11 +23,13 @@ pub fn viewport(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
     }
 }
 
-/// Space at the start of the menu bar (room for the macOS window buttons).
-pub fn leading_space(ui: &mut Ui) {
+/// Space at the start of the tab row (room for the macOS window buttons).
+pub fn leading_space(ui: &Ui) -> f32 {
     let fullscreen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
     if cfg!(target_os = "macos") && !fullscreen {
-        ui.add_space(68.0);
+        68.0
+    } else {
+        0.0
     }
 }
 
@@ -117,7 +119,7 @@ fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> bool {
     response.on_hover_text(tip).clicked()
 }
 
-/// The remaining space of the menu bar moves the window; a double click
+/// The remaining space of the tab row moves the window; a double click
 /// maximizes or restores it.
 pub fn drag_area(ui: &mut Ui) {
     let response = ui.allocate_response(ui.available_size(), Sense::click_and_drag());

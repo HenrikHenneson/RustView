@@ -3,6 +3,7 @@
 
 pub mod concurrency;
 pub mod dataflow;
+pub mod insights;
 mod locate;
 pub mod maintainability;
 pub mod modules;
@@ -14,6 +15,7 @@ pub use concurrency::{
     Channel, ChannelUse, Concurrency, End, SharedGroup, SharedUse, Spawn, SpawnKind, concurrency,
 };
 pub use dataflow::{Binding, DataFlow, Edge, EdgeKind, data_flow};
+pub use insights::{Insights, insights_json, insights_report};
 pub use maintainability::{Maintainability, maintainability_json, maintainability_report};
 pub use modules::{ModuleEdge, ModuleGraph, ModuleNode, crates, module_graph};
 pub use program::{
