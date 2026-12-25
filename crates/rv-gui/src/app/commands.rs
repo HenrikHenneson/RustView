@@ -356,6 +356,8 @@ impl App {
     pub(super) fn command_state(&self, id: &str) -> State {
         match id {
             "project.open" | "project.file" | "app.theme" => return State::enabled(),
+            // Also after a failed load, to try again.
+            "project.reload" => return self.reload_state(),
             _ => {}
         }
         let Some(project) = &self.project else {
@@ -365,10 +367,12 @@ impl App {
             return State::active(on);
         }
         match id {
-            "project.reload" if self.loader.is_busy() => State::disabled("Loading already."),
             "app.problems" if project.diagnostics.is_empty() => State::disabled("None were found."),
             "function.editor" if self.selected.is_none() => {
                 State::disabled("No function is selected.")
+            }
+            "text.copy" | "text.save" if self.analysis.is_none() => {
+                State::disabled("The analysis is still running.")
             }
             "calls.back" if !self.callgraph.is_focused() => {
                 State::disabled("All modules are shown.")
@@ -382,6 +386,16 @@ impl App {
                     .is_some_and(|f| self.diagram.shows_expressions(project, f)),
             ),
             _ => State::enabled(),
+        }
+    }
+
+    fn reload_state(&self) -> State {
+        if self.loader.path().is_none() {
+            State::disabled("No project is open.")
+        } else if self.loader.is_busy() {
+            State::disabled("Loading already.")
+        } else {
+            State::enabled()
         }
     }
 
@@ -494,15 +508,17 @@ impl App {
     }
 
     fn run_text_command(&mut self, id: &str) {
-        let Some(project) = self.project.clone() else {
+        let Some((project, analysis)) = self.project.clone().zip(self.analysis.take()) else {
             return;
         };
-        let ctx = self.ctx.clone();
+        let (ctx, generation) = (self.ctx.clone(), self.generation);
         let view = self.text_view(self.text_tab);
+        view.update(&project, &analysis, generation);
         let message = match id {
             "text.copy" => Some(view.copy(&ctx)),
             _ => view.save(&project),
         };
+        self.analysis = Some(analysis);
         if let Some(message) = message {
             self.show_message(message);
         }

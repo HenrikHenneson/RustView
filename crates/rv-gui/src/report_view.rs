@@ -75,13 +75,7 @@ impl ReportView {
         analysis: &Analysis,
         generation: u64,
     ) -> ReportAction {
-        if self.generation != Some(generation) {
-            let started = std::time::Instant::now();
-            self.text = self.kind.text(project, analysis);
-            self.blocks = parse(project, &self.text);
-            self.generation = Some(generation);
-            log::info!("{} generated in {:?}", self.kind.name(), started.elapsed());
-        }
+        self.update(project, analysis, generation);
         let mut action = ReportAction::None;
         egui::ScrollArea::vertical()
             .id_salt(self.kind.name())
@@ -95,6 +89,19 @@ impl ReportView {
                 }
             });
         action
+    }
+
+    /// Makes the text for this version of the project if it is not there yet;
+    /// needed before [`Self::copy`] and [`Self::save`], which may come first.
+    pub fn update(&mut self, project: &Project, analysis: &Analysis, generation: u64) {
+        if self.generation == Some(generation) {
+            return;
+        }
+        let started = std::time::Instant::now();
+        self.text = self.kind.text(project, analysis);
+        self.blocks = parse(project, &self.text);
+        self.generation = Some(generation);
+        log::info!("{} generated in {:?}", self.kind.name(), started.elapsed());
     }
 
     /// Puts the Markdown into the clipboard; returns a message.

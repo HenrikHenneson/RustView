@@ -14,8 +14,9 @@ use crate::locate::Loc;
 /// The state compared with.
 pub struct Baseline {
     score: u64,
-    /// Values by file and function; several of the same path in source order.
-    functions: HashMap<(String, String), Vec<HashMap<&'static str, u64>>>,
+    /// Per measure the values of the functions with the same file and path
+    /// (`T::from` of several impls), the largest first.
+    functions: HashMap<(String, String), HashMap<&'static str, Vec<u64>>>,
     files: HashMap<String, u64>,
     cycles: Vec<BTreeSet<String>>,
 }
@@ -41,16 +42,18 @@ impl Baseline {
         let list = |key: &str| json[key].as_array().cloned().unwrap_or_default();
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
 
-        let mut listed = list("functions");
-        listed.sort_by_key(|f| f["line"].as_u64());
-        let mut functions: HashMap<_, Vec<_>> = HashMap::new();
-        for f in &listed {
-            let values = Measure::ALL
-                .into_iter()
-                .map(|m| (m.label(), f[m.label()].as_u64().unwrap_or(0)))
-                .collect();
-            let key = (text(&f["file"]), text(&f["path"]));
-            functions.entry(key).or_default().push(values);
+        let mut functions: HashMap<_, HashMap<_, Vec<u64>>> = HashMap::new();
+        for f in &list("functions") {
+            let values = functions
+                .entry((text(&f["file"]), text(&f["path"])))
+                .or_default();
+            for m in Measure::ALL {
+                let value = f[m.label()].as_u64().unwrap_or(0);
+                values.entry(m.label()).or_default().push(value);
+            }
+        }
+        for values in functions.values_mut().flat_map(HashMap::values_mut) {
+            values.sort_unstable_by_key(|&v| std::cmp::Reverse(v));
         }
         Ok(Baseline {
             score: json["score"]["total"].as_u64().unwrap_or(0),
@@ -84,34 +87,41 @@ impl Baseline {
         self.functions(&Loc::new(project), now, &mut found);
         self.files(&Loc::new(project), now, &mut found);
         for c in &now.cycles {
-            let before = self.cycles.iter().any(|b| *b == names(project, c));
-            let names: Vec<String> = names(project, c).into_iter().collect();
-            found.add(before, || {
-                format!("module cycle `{}`: new", names.join("`, `"))
+            let modules = names(project, c);
+            // One that lost modules is still the known one.
+            let known = self.cycles.iter().any(|b| modules.is_subset(b));
+            found.add(known, || {
+                let modules: Vec<String> = modules.into_iter().collect();
+                format!("module cycle `{}`: new or grown", modules.join("`, `"))
             });
         }
         found
     }
 
+    /// Functions of the same path are compared by size, the largest with the
+    /// largest: their order in the file changes with every one added.
     fn functions(&self, loc: &Loc, now: &Maintainability, found: &mut Comparison) {
-        let mut listed: Vec<_> = now.functions.iter().collect();
-        listed.sort_by_key(|f| loc.project.function(f.f).name_span.start);
-        let mut seen: HashMap<(String, String), usize> = HashMap::new();
-        for f in listed {
-            let func = loc.project.function(f.f);
-            let key = (loc.file(&func.name_span), func.qual_path.clone());
-            let nth = seen.entry(key.clone()).or_default();
-            let before = self.functions.get(&key).and_then(|all| all.get(*nth));
-            *nth += 1;
-            for m in Measure::ALL {
+        for m in Measure::ALL {
+            let mut listed: Vec<_> = now.functions.iter().collect();
+            listed.sort_by_key(|f| (std::cmp::Reverse(f.value(m)), f.f));
+            let mut seen: HashMap<(String, String), usize> = HashMap::new();
+            for f in listed {
                 let value = f.value(m);
                 let limit = now.limits.of(m);
-                if f.accepted().contains(m) || limit.level(value) != Level::OverLimit {
+                if limit.level(value) != Level::OverLimit {
+                    break;
+                }
+                let func = loc.project.function(f.f);
+                let key = (loc.file(&func.name_span), func.qual_path.clone());
+                let before = self.functions.get(&key).map(|all| &all[m.label()]);
+                let nth = seen.entry(key).or_default();
+                let old = before.and_then(|values| values.get(*nth)).copied();
+                *nth += 1;
+                if f.accepted().contains(m) {
                     continue;
                 }
-                let old = before.map_or(0, |b| b[m.label()]);
-                found.add(old >= u64::from(value), || {
-                    let was = before.map_or("new function".into(), |_| format!("was {old}"));
+                found.add(old >= Some(u64::from(value)), || {
+                    let was = old.map_or("new function".into(), |old| format!("was {old}"));
                     let what = m.label();
                     format!(
                         "{}: {what} {value} ({was}, limit {})",

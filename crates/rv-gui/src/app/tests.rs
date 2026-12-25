@@ -38,13 +38,20 @@ impl Window {
             app,
             time: 0.0,
         };
+        window.wait(|app| app.analysis.is_some());
+        window
+    }
+
+    fn wait(&mut self, until: impl Fn(&App) -> bool) {
         let started = Instant::now();
-        while window.app.analysis.is_none() {
-            assert!(started.elapsed() < Duration::from_secs(60), "never loaded");
-            window.frame(vec![]);
+        while !until(&self.app) {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "never happened"
+            );
+            self.frame(vec![]);
             std::thread::sleep(Duration::from_millis(5));
         }
-        window
     }
 
     fn frame(&mut self, events: Vec<Event>) {
@@ -155,4 +162,41 @@ fn typing_in_the_search_field_runs_no_command() {
     let expressions = w.app.diagram.shows_expressions(&project, f);
     w.press(egui::Key::E, Modifiers::NONE);
     assert_eq!(w.app.diagram.shows_expressions(&project, f), expressions);
+}
+
+#[test]
+fn a_report_can_be_copied_before_it_was_shown() {
+    let mut w = Window::open(None);
+    assert!(w.app.command_state("text.copy").is_enabled());
+    w.app.run_command("text.copy");
+    let mut copied = String::new();
+    w.ctx.output(|o| {
+        for c in &o.commands {
+            if let egui::OutputCommand::CopyText(text) = c {
+                copied.clone_from(text);
+            }
+        }
+    });
+    assert!(copied.starts_with("# "), "{copied:?}");
+    // While the analysis of a new version runs there is no text for it.
+    w.app.analysis = None;
+    assert!(!w.app.command_state("text.copy").is_enabled());
+}
+
+#[test]
+fn a_project_that_failed_to_load_can_be_reloaded() {
+    let dir = std::env::temp_dir().join(format!("rv-gui-broken-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "fn a() {}").unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package").unwrap();
+    let mut w = Window::open(None);
+    w.app.open_project(dir.clone());
+    w.wait(|app| app.load_error.is_some());
+
+    let manifest = "[package]\nname = \"mended\"\nversion = \"0.1.0\"\n[workspace]\n";
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    w.press(egui::Key::F5, Modifiers::NONE);
+    w.wait(|app| app.analysis.is_some());
+    assert!(w.app.load_error.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
 }

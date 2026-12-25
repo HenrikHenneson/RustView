@@ -10,3 +10,6 @@ repository.workspace = true
 [dependencies]
 rv-ir.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+rv-syn.workspace = true

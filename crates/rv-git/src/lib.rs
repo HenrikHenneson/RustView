@@ -35,6 +35,8 @@ pub fn history(project: &Project) -> Result<History> {
         "--no-show-signature",
         "--no-ext-diff",
         "--no-textconv",
+        // The paths are compared with those from the top of the repository.
+        "--no-relative",
         "--numstat",
         "-M",
         "-z",
@@ -62,13 +64,23 @@ pub fn history(project: &Project) -> Result<History> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .context("could not run git")?;
+        // A partial clone would download what is missing, or ask for a password.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // The window of RustView has no console; git would open one.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = command.output().context("could not run git")?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -139,6 +151,64 @@ mod tests {
             .collect();
         assert_eq!(seen, [(300, "Ada", 3), (200, "Bob", 5), (100, "Ada", 10)]);
         assert!(commits.iter().all(|c| c.files[0].file == FileId(7)));
+    }
+
+    /// A repository with the project in the subfolder `sub`, changed twice.
+    fn repository(name: &str) -> PathBuf {
+        let top = std::env::temp_dir().join(format!("rv-git-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        run(&top, &["init", "-q"]);
+        for text in ["fn a() {}\n", "fn a() {}\nfn b() {}\n"] {
+            std::fs::write(top.join("sub/a.rs"), text).unwrap();
+            run(&top, &["add", "."]);
+            run(&top, &["commit", "-q", "-m", "change"]);
+        }
+        top
+    }
+
+    fn run(dir: &Path, args: &[&str]) {
+        let user = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+        let sign = ["-c", "commit.gpgsign=false"];
+        git(dir, &[&user[..], &sign, args].concat()).unwrap();
+    }
+
+    fn project(root: PathBuf) -> Project {
+        let mut project = rv_syn::load_str("fn a() {}");
+        project.files[0].path = root.join("a.rs");
+        project.root = root;
+        project
+    }
+
+    #[test]
+    fn a_subfolder_has_its_history_whatever_the_settings() {
+        let top = repository("relative");
+        run(&top, &["config", "diff.relative", "true"]);
+        let found = history(&project(top.join("sub"))).unwrap();
+        assert_eq!(found.commits.len(), 2);
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn a_partial_clone_downloads_nothing() {
+        let top = repository("partial");
+        run(&top, &["config", "uploadpack.allowFilter", "true"]);
+        let clone = top.join("clone");
+        let url = format!("file://{}", top.display().to_string().replace('\\', "/"));
+        let to = clone.display().to_string();
+        let filter = ["--filter=blob:none", "--no-checkout"];
+        run(
+            &top,
+            &[&["clone", "-q"][..], &filter, &[&url, &to]].concat(),
+        );
+        std::fs::create_dir(clone.join("sub")).unwrap();
+        std::fs::write(clone.join("sub/a.rs"), "fn a() {}").unwrap();
+        let objects = || git(&clone, &["count-objects", "-v"]).unwrap();
+        let before = objects();
+        // Whether the history can be read depends on the version of git.
+        let _ = history(&project(clone.join("sub")));
+        assert_eq!(objects(), before);
+        std::fs::remove_dir_all(top).unwrap();
     }
 
     #[test]

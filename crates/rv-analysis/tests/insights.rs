@@ -197,3 +197,44 @@ fn a_baseline_accepts_old_findings_but_not_worse_ones() {
     assert!(added.regressions.iter().all(|r| r.contains("new function")));
     assert!(Baseline::parse("{}").is_err());
 }
+
+/// What `after` has over a limit that `before` had not.
+fn regressions(before: &str, after: &str) -> Vec<String> {
+    let measure = |src: &str| {
+        let p = rv_syn::load_str(src);
+        let m = Maintainability::new(&p, &CallGraph::new(&p));
+        (p, m)
+    };
+    let (p, m) = measure(before);
+    let baseline = Baseline::parse(&maintainability_json(&p, &m)).expect("baseline");
+    let (p, m) = measure(after);
+    baseline.compare(&p, &m).regressions
+}
+
+#[test]
+fn a_cycle_may_shrink_but_not_grow() {
+    let large = "mod a { pub fn f() { crate::b::f(); } }
+        mod b { pub fn f() { crate::c::f(); } pub fn k() { crate::a::f(); } }
+        mod c { pub fn f() { crate::a::f(); } }";
+    let small = large.replace(
+        "mod c { pub fn f() { crate::a::f(); } }",
+        "mod c { pub fn f() {} }",
+    );
+    assert_eq!(regressions(large, &small), Vec::<String>::new());
+    let grown = regressions(&small, large);
+    assert_eq!(grown.len(), 1, "{grown:?}");
+}
+
+#[test]
+fn functions_of_the_same_path_are_not_mixed_up() {
+    let from = |ty: &str, depth: usize| {
+        let (open, close) = ("if x { ".repeat(depth), "}".repeat(depth));
+        format!("impl From<{ty}> for T {{ fn from(x: {ty}) -> T {{ {open}g(); {close} T }} }}\n")
+    };
+    let old = from("u8", 9);
+    let with_small = from("u16", 0) + &old;
+    assert_eq!(regressions(&old, &with_small), Vec::<String>::new());
+    // A second one over the limits is new, wherever it is.
+    let with_large = from("u16", 8) + &old;
+    assert_eq!(regressions(&old, &with_large).len(), 2);
+}
