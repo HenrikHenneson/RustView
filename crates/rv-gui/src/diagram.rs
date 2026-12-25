@@ -11,9 +11,11 @@ use egui::{FontId, Rect, Sense, Ui};
 use rv_ir::{Body, FnId, NodeId, NodeKind, Project};
 use rv_layout::{Metrics, Orientation};
 
+use crate::widgets::header_line;
 use crate::wires::WireMode;
 
 mod analysis;
+mod commands;
 mod fn_view;
 mod input;
 mod model;
@@ -21,10 +23,10 @@ mod paint;
 mod palette;
 mod scene;
 mod svg;
-mod toolbar;
 mod tooltip;
 mod wire_layer;
 
+pub use commands::DiagramCommand;
 pub(crate) use svg::function_svg;
 
 use fn_view::FnView;
@@ -54,7 +56,7 @@ pub struct DiagramView {
     pub wire_mode: WireMode,
     /// New function views start with the expression level on.
     pub expressions_by_default: bool,
-    /// "Export…" was clicked; done once the layout is there.
+    /// The export was asked for; done once the layout is there.
     export_requested: bool,
     pub selected: Option<NodeId>,
     /// Center this node on the next frame.
@@ -154,8 +156,10 @@ impl DiagramView {
         if self.view_of(&func.qual_path, body).1 {
             self.selected = None;
         }
-        self.toolbar(ui, body, &func.qual_path, &func.sig.text);
-        ui.separator();
+        header_line(ui, |ui| {
+            ui.strong(&func.qual_path);
+            ui.add(egui::Label::new(egui::RichText::new(&func.sig.text).weak()).truncate());
+        });
 
         // 1. The model of this frame: analysis, layout and wires.
         let view = self.views.get_mut(&func.qual_path).expect("inserted above");

@@ -1,4 +1,4 @@
-//! Everything around the views: menu bar, start screen, status bar, the
+//! Everything around the views: ribbon, start screen, status bar, the
 //! hint while files are dragged over the window and the diagnostics window.
 
 use std::path::PathBuf;
@@ -6,9 +6,11 @@ use std::time::{Duration, Instant};
 
 use egui::{RichText, Ui};
 use rv_ir::{Diagnostic, Project, Severity};
+use werkbank::{Finder, Host, Ribbon};
 
 use super::App;
-use super::commands::{Command, OPEN_SHORTCUT, RELOAD_SHORTCUT};
+use super::commands::{Action, COMMANDS, RIBBON};
+use super::views::{CenterTab, RIBBON_ID};
 
 const LIMITS_NOTE: &str = "Syntactic analysis only: macros are not expanded, names and types are not resolved, \
      cfg attributes are not evaluated (cfg(test) code is counted, not shown).";
@@ -18,73 +20,39 @@ const WELCOME_BUTTON: egui::Vec2 = egui::vec2(190.0, 32.0);
 const MESSAGE_TIME: Duration = Duration::from_secs(6);
 
 impl App {
-    pub(super) fn top_bar(&mut self, ui: &mut Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            crate::window_frame::leading_space(ui);
-            ui.menu_button("File", |ui| self.file_menu(ui));
-            ui.separator();
-            match self.loader.path() {
-                Some(path) => ui.label(path.display().to_string()),
-                None => ui.weak("no project open"),
-            };
-            if self.loader.is_busy() {
+    /// The ribbon with the command search and the window buttons; also
+    /// takes the shortcuts.
+    pub(super) fn ribbon(&mut self, ui: &mut Ui) {
+        let app = &*self;
+        let state = |id: &str| app.command_state(id);
+        let host = Host {
+            commands: COMMANDS,
+            state: &state,
+            text: &|s| s,
+        };
+        let mut run = werkbank::shortcut_pressed(ui.ctx(), &host);
+        let ribbon = Ribbon::new(RIBBON_ID, RIBBON)
+            .leading(crate::window_frame::leading_space(ui))
+            .trailing(&["app.theme"]);
+        let response = ribbon.show(ui, &host, |ui| {
+            crate::window_frame::buttons(ui);
+            let finder = Finder::new("command_search").hint("Search commands");
+            run = run.or(finder.show(ui, &host));
+            if app.loader.is_busy() {
                 ui.spinner();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                crate::window_frame::buttons(ui);
-                egui::widgets::global_theme_preference_buttons(ui);
-                ui.weak("syntactic").on_hover_text(LIMITS_NOTE);
-                crate::window_frame::drag_area(ui);
-            });
-        });
-    }
-
-    fn file_menu(&mut self, ui: &mut Ui) {
-        let open_keys = ui.ctx().format_shortcut(&OPEN_SHORTCUT);
-        let reload_keys = ui.ctx().format_shortcut(&RELOAD_SHORTCUT);
-        if ui
-            .add(egui::Button::new("Open Project Folder…").shortcut_text(open_keys))
-            .clicked()
-        {
-            self.commands.push(Command::PickFolder);
-        }
-        if ui.button("Open Rust File…").clicked() {
-            self.commands.push(Command::PickFile);
-        }
-        ui.menu_button("Recent", |ui| self.recent_menu(ui));
-        ui.separator();
-        let can_reload = self.loader.path().is_some() && !self.loader.is_busy();
-        if ui
-            .add_enabled(
-                can_reload,
-                egui::Button::new("Reload").shortcut_text(reload_keys),
-            )
-            .on_hover_text("Files are reloaded automatically on change.")
-            .clicked()
-        {
-            self.commands.push(Command::Reload);
-        }
-        ui.separator();
-        if ui.button("Quit").clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-
-    /// The recently opened projects as a submenu.
-    fn recent_menu(&mut self, ui: &mut Ui) {
-        if self.recent.is_empty() {
-            ui.weak("no recent projects");
-        }
-        for path in &self.recent {
-            let button = egui::Button::new(path.display().to_string());
-            if ui.add_enabled(path.exists(), button).clicked() {
-                self.commands.push(Command::Open(path.clone()));
+            if let Some(name) = app.loader.path().and_then(|p| p.file_name()) {
+                ui.weak(name.to_string_lossy());
             }
-        }
-        if !self.recent.is_empty() {
-            ui.separator();
-            if ui.button("Clear List").clicked() {
-                self.commands.push(Command::ClearRecent);
+            crate::window_frame::drag_area(ui);
+        });
+        run = run.or(response.clicked);
+        self.actions.extend(run.map(Action::Run));
+        if self.ribbon_tab != response.tab {
+            self.ribbon_tab = response.tab;
+            if let Some(view) = CenterTab::of_ribbon(response.tab, self.text_tab) {
+                self.center = view;
+                self.show_start = false;
             }
         }
     }
@@ -107,13 +75,13 @@ impl App {
                 .add_sized(WELCOME_BUTTON, egui::Button::new("Open Project Folder…"))
                 .clicked()
             {
-                self.commands.push(Command::PickFolder);
+                self.actions.push(Action::Run("project.open"));
             }
             if ui
                 .add_sized(WELCOME_BUTTON, egui::Button::new("Open Rust File…"))
                 .clicked()
             {
-                self.commands.push(Command::PickFile);
+                self.actions.push(Action::Run("project.file"));
             }
             ui.add_space(8.0);
             ui.weak("…or drop a folder or .rs file onto this window");
@@ -122,7 +90,11 @@ impl App {
                 ui.strong("Recent projects");
                 ui.add_space(4.0);
                 if let Some(path) = recent_links(ui, &self.recent) {
-                    self.commands.push(Command::Open(path));
+                    self.actions.push(Action::Open(path));
+                }
+                ui.add_space(8.0);
+                if ui.small_button("Clear list").clicked() {
+                    self.actions.push(Action::ClearRecent);
                 }
             }
         });
@@ -165,6 +137,15 @@ impl App {
                 plural(p.packages.len(), "package"),
                 self.load_time.as_secs_f32()
             ));
+            if let Some(a) = &self.analysis {
+                let score = a.maintainability.score();
+                ui.weak(format!(
+                    "· maintainability {} ({})",
+                    score.total,
+                    score.grade()
+                ));
+            }
+            ui.weak("· syntactic").on_hover_text(LIMITS_NOTE);
             if diagnostics_link(ui, p) {
                 self.show_diagnostics = !self.show_diagnostics;
             }

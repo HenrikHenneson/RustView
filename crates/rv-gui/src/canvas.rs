@@ -6,6 +6,8 @@ use egui::{Painter, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2, vec2};
 /// Zoom range of the mouse wheel.
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 3.0;
+/// Factor of one step of the zoom commands.
+pub const ZOOM_STEP: f32 = 1.25;
 /// A curve counts as hovered when the pointer is within this many screen points.
 const HOVER_DISTANCE: f32 = 6.0;
 /// Length of an arrow head in addition to the width of its line.
@@ -47,6 +49,14 @@ impl PanZoom {
         } else {
             self.pan += scroll;
         }
+    }
+
+    /// Zooms by `factor` around the middle of a canvas of size `canvas`.
+    pub fn zoom_by(&mut self, factor: f32, canvas: Vec2) {
+        let middle = canvas / 2.0;
+        let world = (middle - self.pan) / self.zoom;
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.pan = middle - world * self.zoom;
     }
 
     /// The mapping between graph and screen coordinates on the canvas `rect`.

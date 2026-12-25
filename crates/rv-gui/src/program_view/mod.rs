@@ -33,7 +33,9 @@ const MAX_TOOLTIP_FNS: usize = 15;
 
 #[derive(Default)]
 pub struct ProgramView {
-    view: PanZoom,
+    pub view: PanZoom,
+    /// Size of the canvas in the last frame.
+    pub canvas: Vec2,
     /// The highlighted thread.
     pub selected: Option<usize>,
 }
@@ -79,6 +81,7 @@ impl ProgramView {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+        self.canvas = rect.size();
 
         self.view.handle_input(ui, rect, &response);
         let transform = self.view.transform(rect);

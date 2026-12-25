@@ -5,8 +5,9 @@
 use egui::{RichText, Ui};
 use rv_ir::{FnId, Project};
 
-use crate::canvas::PanZoom;
-use crate::widgets::export_button;
+use crate::canvas::{PanZoom, ZOOM_STEP};
+use crate::view_command::ViewCommand;
+use crate::widgets::header_line;
 
 mod focus;
 mod model;
@@ -19,7 +20,7 @@ pub(crate) use svg::module_svg;
 use focus::{FocusCtx, FocusEvent};
 use model::{Data, Focus};
 
-/// The depth choices of the toolbar; the last one means "do not group".
+/// The depth choices of the ribbon; the last one means "do not group".
 const DEPTHS: std::ops::RangeInclusive<usize> = 1..=4;
 const DEFAULT_DEPTH: usize = 2;
 
@@ -43,7 +44,11 @@ pub struct CallGraphView {
     focus_calls: Option<Focus>,
     selected: Option<usize>,
     view: PanZoom,
+    /// Size of the canvas in the last frame.
+    canvas: egui::Vec2,
     fit: bool,
+    /// Export the graph once it is computed.
+    export: bool,
     /// Module to drill into once the graph exists (`--callgraph ec_task`).
     open_module: Option<String>,
 }
@@ -54,13 +59,6 @@ struct GraphKey {
     generation: u64,
     crate_name: String,
     depth: usize,
-}
-
-/// What the user did in the toolbar.
-struct ToolbarEvents {
-    /// Another crate or depth was chosen.
-    changed: bool,
-    export: bool,
 }
 
 impl CallGraphView {
@@ -84,17 +82,12 @@ impl CallGraphView {
             return CallGraphAction::None;
         }
 
-        let toolbar = self.toolbar(ui);
-        if toolbar.changed {
-            self.focus = None;
-            self.selected = None;
-            self.fit = true;
-        }
+        self.header(ui);
         self.update_graph(project, generation);
         self.open_wanted_module();
         ui.separator();
         let (key, layout) = self.graph.as_ref().expect("computed above");
-        if toolbar.export {
+        if std::mem::take(&mut self.export) {
             let name = format!("{}_modules", crate::export::file_name(&key.crate_name));
             if let Some(msg) = crate::export::export(&name, || module_svg(layout)) {
                 return CallGraphAction::Message(msg);
@@ -116,39 +109,61 @@ impl CallGraphView {
             .min(data.crates.len() - 1)
     }
 
-    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarEvents {
+    /// Choice of the crate.
+    fn header(&mut self, ui: &mut Ui) {
         let data = &self.data.as_ref().expect("computed by caller").1;
-        let crate_index = self.current_crate(data);
-        let mut events = ToolbarEvents {
-            changed: false,
-            export: false,
-        };
-        ui.horizontal_wrapped(|ui| {
+        let current = self.current_crate(data);
+        let mut chosen = current;
+        header_line(ui, |ui| {
             ui.label("crate:");
-            let chosen = crate_combo(ui, &data.crates, crate_index);
-            if chosen != crate_index {
-                self.crate_index = Some(chosen);
-                events.changed = true;
-            }
-            ui.label("group modules to depth:");
-            for d in DEPTHS {
-                if ui
-                    .selectable_label(self.depth == d, depth_label(d))
-                    .clicked()
-                    && self.depth != d
-                {
-                    self.depth = d;
-                    events.changed = true;
-                }
-            }
-            if self.focus.is_none() && ui.button("Fit").clicked() {
-                self.fit = true;
-            }
-            events.export =
-                self.focus.is_none() && export_button(ui, "Save the module graph as SVG or PNG");
-            ui.weak("· double click a module: its functions · drag: move · Ctrl+wheel: zoom");
+            chosen = crate_combo(ui, &data.crates, current);
+            ui.weak("· double click a module: its functions");
         });
-        events
+        if chosen != current {
+            self.crate_index = Some(chosen);
+            self.show_other_graph();
+        }
+    }
+
+    fn show_other_graph(&mut self) {
+        self.focus = None;
+        self.selected = None;
+        self.fit = true;
+    }
+
+    /// Modules are grouped to this many path segments.
+    pub fn depth(&self) -> usize {
+        if self.depth == 0 {
+            DEFAULT_DEPTH
+        } else {
+            self.depth
+        }
+    }
+
+    pub fn set_depth(&mut self, depth: usize) {
+        if self.depth() != depth {
+            self.depth = depth.clamp(*DEPTHS.start(), *DEPTHS.end());
+            self.show_other_graph();
+        }
+    }
+
+    /// One module with its functions is shown instead of the graph.
+    pub fn is_focused(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    pub fn show_all_modules(&mut self) {
+        self.focus = None;
+    }
+
+    pub fn command(&mut self, command: ViewCommand) {
+        match command {
+            ViewCommand::ZoomIn => self.view.zoom_by(ZOOM_STEP, self.canvas),
+            ViewCommand::ZoomOut => self.view.zoom_by(1.0 / ZOOM_STEP, self.canvas),
+            ViewCommand::ZoomReset => self.view.zoom_by(1.0 / self.view.zoom, self.canvas),
+            ViewCommand::Fit => self.fit = true,
+            ViewCommand::Export => self.export = true,
+        }
     }
 
     /// Computes the module graph when the project, crate or depth changed.
@@ -238,12 +253,4 @@ fn crate_combo(ui: &mut Ui, crates: &[String], current: usize) -> usize {
             }
         });
     chosen
-}
-
-fn depth_label(depth: usize) -> String {
-    if depth == *DEPTHS.end() {
-        "all".to_string()
-    } else {
-        depth.to_string()
-    }
 }

@@ -21,7 +21,9 @@ const INSTRUCTIONS: &str = "Structure of the Rust project in the working directo
 syntactic analysis (macros not expanded, names resolved by heuristics): threads and who starts \
 them, channels, shared state, call graph and the nesting of functions. Start with `report` (or \
 `threads` for concurrency questions) to get the map of the project, then ask `find`, `callers`, \
-`callees`, `threads_of` or `outline` about single names; `maintainability` lists what is too long, too \nnested or tangled. Answers carry file:line references — \
+`callees`, `threads_of` or `outline` about single names; `maintainability` lists what is too long, too \
+nested or tangled, `insights` where the code is risky or expensive to change (hot spots from the \
+git history, duplicates, panics, hub modules). Answers carry file:line references — \
 read the code there before relying on a detail.";
 
 /// Serves the project at `root` over stdin/stdout until the client closes it.
@@ -190,7 +192,10 @@ impl RustViewServer {
     }
 
     #[tool(
-        description = "Maintainability of the project as Markdown: a 0-100 score and the functions         (length, branching complexity, nesting depth, parameters), files and module call cycles         over their targets and limits, worst first with file:line. Use it to decide what to         refactor, and after a change to check that no new finding appeared."
+        description = "Maintainability of the project as Markdown: a 0-100 score and the functions \
+        (length, branching complexity, nesting depth, parameters), files and module call cycles \
+        over their targets and limits, worst first with file:line. Use it to decide what to \
+        refactor, and after a change to check that no new finding appeared."
     )]
     async fn maintainability(&self) -> Result<CallToolResult, McpError> {
         answer(self.with(|l| {
@@ -199,6 +204,21 @@ impl RustViewServer {
                 &l.project,
                 &maintainability,
             ))
+        }))
+    }
+
+    #[tool(
+        description = "Where work on the project is expensive or risky, as Markdown with \
+        file:line: complex files that change often (git history), files that change together \
+        without a visible connection, duplicated code, unwrap/expect/panic/unsafe sites, hub \
+        modules, tests per package. Use it before planning a refactoring, and before editing \
+        a file to see what usually has to change with it."
+    )]
+    async fn insights(&self) -> Result<CallToolResult, McpError> {
+        answer(self.with(|l| {
+            let history = rv_git::history(&l.project).ok();
+            let insights = rv_analysis::Insights::new(&l.project, &l.calls, history.as_ref());
+            Ok(rv_analysis::insights_report(&l.project, &insights))
         }))
     }
 

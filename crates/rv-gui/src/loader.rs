@@ -2,17 +2,50 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use notify::RecursiveMode;
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use rv_analysis::{CallGraph, Insights, Maintainability};
 use rv_ir::Project;
 
 pub struct Loaded {
     pub path: PathBuf,
-    pub result: anyhow::Result<Project>,
+    pub result: anyhow::Result<Arc<Project>>,
     pub elapsed: Duration,
+}
+
+/// What is computed after loading and shown by several views. Follows a
+/// moment after the project, so that the project is there as soon as it is read.
+pub struct Analysis {
+    pub calls: CallGraph,
+    pub maintainability: Maintainability,
+    pub insights: Insights,
+    /// The Markdown of `--report`.
+    pub report: String,
+}
+
+impl Analysis {
+    fn new(project: &Project) -> Self {
+        let calls = CallGraph::new(project);
+        let history = rv_git::history(project)
+            .inspect_err(|e| log::info!("no git history: {e:#}"))
+            .ok();
+        Analysis {
+            maintainability: Maintainability::new(project, &calls),
+            insights: Insights::new(project, &calls, history.as_ref()),
+            report: rv_analysis::report(project),
+            calls,
+        }
+    }
+}
+
+enum Message {
+    Loaded(Loaded),
+    /// For the project loaded last.
+    Analysed(Box<Analysis>),
 }
 
 pub struct Loader {
@@ -20,8 +53,9 @@ pub struct Loader {
     /// Incremented when another project is opened; results of older loads are dropped.
     generation: u64,
     ctx: egui::Context,
-    done_tx: Sender<(u64, Loaded)>,
-    done_rx: Receiver<(u64, Loaded)>,
+    done_tx: Sender<(u64, Message)>,
+    done_rx: Receiver<(u64, Message)>,
+    /// Until the analysis is there as well.
     busy: bool,
     /// A change arrived while loading; load again afterwards.
     dirty: bool,
@@ -87,33 +121,52 @@ impl Loader {
             .name("rustview-load".into())
             .spawn(move || {
                 let t0 = Instant::now();
-                let result = rv_syn::load(&path);
+                let result = rv_syn::load(&path).map(Arc::new);
+                let project = result.as_ref().ok().cloned();
                 let loaded = Loaded {
                     path,
                     result,
                     elapsed: t0.elapsed(),
                 };
-                let _ = tx.send((generation, loaded));
+                let _ = tx.send((generation, Message::Loaded(loaded)));
                 ctx.request_repaint();
+                if let Some(project) = project {
+                    let analysis = Box::new(Analysis::new(&project));
+                    let _ = tx.send((generation, Message::Analysed(analysis)));
+                    ctx.request_repaint();
+                }
             })
             .expect("spawn loader thread");
     }
 
-    /// Call once per frame. Returns a finished load, if any.
-    pub fn poll(&mut self) -> Option<Loaded> {
+    /// Call once per frame. Returns what was finished since: a loaded
+    /// project, the analysis of the one loaded last, or both.
+    pub fn poll(&mut self) -> (Option<Loaded>, Option<Box<Analysis>>) {
         if self.change_rx.try_iter().count() > 0 {
             self.reload();
         }
         let current = self.generation;
-        let (_, loaded) = self.done_rx.try_iter().find(|(g, _)| *g == current)?;
-        self.busy = false;
-        if let Ok(project) = &loaded.result {
-            self.watch(project);
+        let (mut project, mut analysis) = (None, None);
+        while let Ok((generation, message)) = self.done_rx.try_recv() {
+            match message {
+                _ if generation != current => {}
+                Message::Loaded(loaded) => {
+                    match &loaded.result {
+                        Ok(p) => self.watch(p),
+                        Err(_) => self.busy = false,
+                    }
+                    project = Some(loaded);
+                }
+                Message::Analysed(a) => {
+                    self.busy = false;
+                    analysis = Some(a);
+                }
+            }
         }
-        if std::mem::take(&mut self.dirty) {
+        if !self.busy && std::mem::take(&mut self.dirty) {
             self.reload();
         }
-        Some(loaded)
+        (project, analysis)
     }
 
     /// Watch the directories of all loaded files (non-recursively, so that

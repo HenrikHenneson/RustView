@@ -22,6 +22,7 @@ current and fast.
 | On which thread does `f` run | `threads_of` with `function` |
 | Shape of a long function before reading it | `outline` with `function` (add `statements: true` for every statement) |
 | What should be refactored / did my change make the structure worse | `maintainability` (score; functions, files and module cycles over their limits, worst first) |
+| Where is the code risky or expensive to change, where to start cleaning up | `insights` (hot spots from the git history, files that change together, duplicates, panics, hub modules, tests per package) |
 
 Function names can be given as full path or any `::`-suffix (`ethercat_task`,
 `App::update`). An ambiguous name returns the candidates — repeat with a
@@ -43,5 +44,9 @@ longer path.
   appears under "Over a limit" (longer than 120 lines, complexity over 30,
   nesting over 6, more than 7 parameters) should be split before finishing;
   split by purpose, not by line count.
+- `insights` are hints, not defects: read the place before calling an
+  `expect` or a duplicate a problem. If you change one of two duplicates or of
+  two files that usually change together, check whether the other one needs
+  the same change.
 - After changing threads, channels or shared state, call `threads` again and
   compare with the state before, to catch unintended structural changes.

@@ -7,18 +7,23 @@ mod callgraph_view;
 mod canvas;
 mod code_view;
 mod comm_view;
+mod details;
 mod diagram;
 mod editor;
 mod export;
 mod headless;
 mod highlight;
+mod icons;
 mod loader;
 mod lookup;
+mod map_view;
 mod program_view;
 mod report_view;
+mod screenshot;
 mod style;
 mod threads;
 mod tree;
+mod view_command;
 mod widgets;
 mod window_frame;
 mod wires;
@@ -26,11 +31,13 @@ mod wires;
 pub use editor::{DEFAULT_TEMPLATE as DEFAULT_EDITOR, EditorCommand};
 pub use headless::export_all;
 
-/// A text tab to start with.
+/// A view to start with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartTab {
     Report,
     Maintainability,
+    Insights,
+    Map,
 }
 
 pub struct Options {
@@ -48,6 +55,11 @@ pub struct Options {
     pub expressions: bool,
     /// Start with this tab instead of the diagram.
     pub tab: Option<StartTab>,
+    /// Dark or light colors; `None`: as last time or as the system has it.
+    pub dark: Option<bool>,
+    /// Write a picture of the window to this PNG file once everything is
+    /// shown, and quit.
+    pub screenshot: Option<PathBuf>,
 }
 
 pub fn run(options: Options) -> eframe::Result {
@@ -57,6 +69,8 @@ pub fn run(options: Options) -> eframe::Result {
                 .with_title("RustView")
                 .with_inner_size([1600.0, 1000.0]),
         ),
+        // A picture always has the size above.
+        persist_window: options.screenshot.is_none(),
         ..Default::default()
     };
     eframe::run_native(

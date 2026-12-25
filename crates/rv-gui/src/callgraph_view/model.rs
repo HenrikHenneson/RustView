@@ -29,24 +29,22 @@ pub(super) struct Data {
     pub facts: Facts,
     pub calls: CallGraph,
     pub crates: Vec<String>,
-    /// The crate of the first `main`.
+    /// The crate with the most functions.
     pub default_crate: usize,
 }
 
 impl Data {
     pub fn new(project: &Project) -> Self {
         let crates = rv_analysis::crates(project);
-        let default_crate = rv_analysis::entry_points(project)
-            .first()
-            .and_then(|&f| {
-                let c = project
-                    .function(f)
-                    .qual_path
-                    .split("::")
-                    .next()?
-                    .to_string();
-                crates.iter().position(|x| *x == c)
-            })
+        // A binary is often only a `main` that calls the library.
+        let functions = |name: &str| {
+            let all = project.functions.iter();
+            all.filter(|f| f.qual_path.split("::").next() == Some(name))
+                .count()
+        };
+        let default_crate = (0..crates.len())
+            .rev()
+            .max_by_key(|&i| functions(&crates[i]))
             .unwrap_or(0);
         Data {
             facts: Facts::new(project),
